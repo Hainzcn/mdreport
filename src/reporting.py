@@ -19,6 +19,7 @@ class Result:
         self.source = {}
         self.counts = {}
         self.features = {}
+        self.cache = {}
         self.review = {"status": "not_run" if review else "not_requested",
                        "overviews": [], "details": [], "flagged_pages": []}
         self.diagnostics = []
@@ -49,6 +50,8 @@ class Result:
             data["source"] = self.source
         if self.features:
             data["features"] = self.features
+        if self.cache:
+            data["page_cache"] = self.cache
         if self.command != "check":
             data.update(docx=self.docx, pdf=self.pdf, pages=self.pages, counts=self.counts,
                         renderer=self.renderer, review=self.review, log=self.log)
@@ -87,20 +90,36 @@ class Result:
             summary.extend(f"{key}: {value}" for key, value in self.features.items() if value)
         if self.renderer:
             summary.append("renderer: {name} {version}".format(**self.renderer))
+        if self.cache:
+            summary.append(f"page_cache: {self.cache.get('renderer', 'uncached')} {self.cache['count']}")
         if summary:
             print(" | ".join(summary))
         if self.docx and self.command == "build":
             state = self.review["status"]
             note = "待查看" if state in ("ready", "warnings") else "未执行页面视觉复核"
+            if self.review.get("reused_pages") and not self.review.get("pending_pages"):
+                note = "所有页面均沿用已确认的复核"
             print(f"review: {state} ({note})")
+        reused = set(self.review.get("reused_pages", ()))
+        requested = set(self.trace.get("requested_pages", ()))
+        if "previous_review" in self.layout and "pending_pages" in self.review:
+            print("changed: {} | reused: {} | pending: {} | removed: {}".format(
+                self.review["changed_pages"], len(reused), self.review["pending_pages"], self.review["removed_pages"]))
         for item in self.review["overviews"]:
+            if all(n in reused for n in range(item["first_page"], item["last_page"] + 1)):
+                continue
             print(f"preview: {item['path']}")
         for item in self.review["details"]:
+            if item["page"] in reused and item["page"] not in requested:
+                continue
             print("page {page}: {path}".format(**item))
         # Limit repeated source diagnostics, but always locate every flagged page.
         repeated = {}
         hidden = 0
         for issue in self.diagnostics:
+            if agent and issue.get("page") in reused and issue["code"] in (
+                    "W301", "W303", "W305", "W306", "W307", "W308", "W309"):
+                continue
             if agent and self.log and issue["code"] in ("W101", "E101"):
                 key = issue["code"]
                 repeated[key] = repeated.get(key, 0) + 1
@@ -109,6 +128,8 @@ class Result:
                     continue
             location = "".join(f" | {key} {issue[key]}" for key in ("line", "page") if key in issue)
             msg = issue["message"]
+            if issue.get("nearby"):
+                msg += f" 附近文字“{issue['nearby'][:38]}”"
             if agent and self.log:
                 msg = " ".join(msg.split())
                 if len(msg) > 220:
@@ -117,5 +138,5 @@ class Result:
             print(f"{issue['code']}{location} | {msg}", file=stream)
         if hidden:
             print(f"另有 {hidden} 条源文件诊断，详见日志。")
-        if self.log and (not agent or self.diagnostics):
+        if self.log and (not agent or self.diagnostics or self.review.get("page_map")):
             print(f"log: {self.log}")

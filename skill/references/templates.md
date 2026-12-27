@@ -25,7 +25,15 @@ python "./scripts/mdreport.py" build "D:/项目/报告.md" --profile 校内 --ag
 
 ## 直接使用 YAML
 
-显式 `--profile` 支持指定 YAML 路径。配置首行可写 `extends: default` 继承随包配置并覆盖部分字段。命令行相对路径基于调用目录，配置中的 reference.file 和 reference.source 基于 YAML 所在目录。
+显式 `--profile` 支持 YAML 路径。`extends` 可用 `default`、`academic` 或另一个 YAML 的相对路径。继承链不能成环。命令行相对路径基于调用目录，模板文件和父配置路径相对定义它们的 YAML 定位。横向页需要 19.5 cm 的图片时，Markdown 指定 `width=19.5cm`，项目配置只需覆盖图宽上限。
+
+~~~yaml
+extends: academic
+figure:
+  max_width_cm: 19.5
+~~~
+
+表格只保留内部横线。`table.header_border.sz` 默认 8，`table.row_border.sz` 默认 4，单位为八分之一磅。行间线可设为 `row_border: {val: none}`。普通列表左侧缩进 1 字符、首行缩进 1 字符。文献列表采用独立悬挂缩进。
 
 已有参考文档时，将默认配置复制到项目并修改 reference.file。若只有样板，在项目内指定两个不同路径。
 

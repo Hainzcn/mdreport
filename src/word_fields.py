@@ -1,0 +1,237 @@
+"""Native Word fields with readable cached results and stable reference ranges."""
+import hashlib
+import html
+import re
+
+if __package__:
+    from . import word_lists
+    from .heading_numbers import _remove_prefix
+    from .source_checks import LABEL
+else:
+    import word_lists
+    from heading_numbers import _remove_prefix
+    from source_checks import LABEL
+
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+START = '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+SEP = '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+END = '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+FLAG = re.compile(r'<!--mdreport:ref:(auto|page|number|title|literal)-->')
+ANCHOR = re.compile(r'<w:bookmarkStart\b[^>]*w:name="([^"]+)"')
+LINK = re.compile(r'<w:hyperlink\b[^>]*w:anchor="([^"]+)"[^>]*>(.*?)</w:hyperlink>', re.S)
+BIB_LABEL = re.compile(r'^\s*(?:\[(\d+)\]|(\d+)[.)])\s*')
+FIELD = re.compile(re.escape(START) + r'<w:r><w:instrText xml:space="preserve"> (REF|PAGEREF|SEQ) ([^<]+?) '
+                   r'</w:instrText></w:r>' + re.escape(SEP) + r'(.*?)' + re.escape(END), re.S)
+
+
+def text(xml):
+    return html.unescape("".join(re.findall(r"<w:t(?:\s[^>]*)?>(.*?)</w:t>", xml, re.S)))
+
+
+def run(value):
+    return '<w:r><w:t xml:space="preserve">' + html.escape(str(value), quote=False) + '</w:t></w:r>'
+
+
+def begin(code):
+    return START + f'<w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r>' + SEP
+
+
+def field(code, value):
+    return begin(code) + (run(value) if value != "" else "") + END
+
+
+def page_field(anchor):
+    return field(f"PAGEREF {anchor} \\h", "")
+
+
+def toc_styles(parts, book, depth, width):
+    """Word uses built-in TOC n styles again when the entire table is updated."""
+    xml = parts["word/styles.xml"].decode("utf-8")
+    styles = {}
+    for level in range(1, depth + 1):
+        name = f"toc {level}"
+        sid = book.sid(name)
+        props = ('<w:keepNext w:val="0"/><w:keepLines/><w:tabs>'
+                 f'<w:tab w:val="right" w:leader="dot" w:pos="{width - 80}"/></w:tabs>'
+                 '<w:spacing w:before="45" w:after="45" w:line="240" w:lineRule="auto"/>'
+                 f'<w:ind w:left="{(level - 1) * 400}" w:firstLine="0" w:firstLineChars="0"/>'
+                 '<w:outlineLvl w:val="9"/>')
+        if not sid:
+            sid = f"TOC{level}"
+            while sid in book.by_id:
+                sid = "Md" + sid
+            style = (f'<w:style w:type="paragraph" w:styleId="{sid}"><w:name w:val="{name}"/>'
+                     f'<w:basedOn w:val="{book.sid("Normal", "Normal")}"/><w:pPr>{props}</w:pPr></w:style>')
+            xml = xml.replace("</w:styles>", style + "</w:styles>")
+        styles[level] = f'<w:pStyle w:val="{sid}"/>' + props
+    parts["word/styles.xml"] = xml.encode("utf-8")
+    return styles
+
+
+class WordFields:
+    def __init__(self, doc, body, blocks, bibliographies):
+        self.targets = {}
+        self.sequences = {}
+        self.next_id = max((int(n) for n in re.findall(r'<w:bookmarkStart\b[^>]*w:id="(\d+)"', doc)), default=0)
+        self.names = set(ANCHOR.findall(doc))
+        self.anchors = {}
+        self.refs = self.seq_count = 0
+        self.bibliographies = {}
+        # Pandoc wraps figures and bibliography paragraphs in block bookmarks.
+        # Table captions, equations and headings instead carry inline bookmarks.
+        prev = 0
+        for i, (s, e, kind, xml) in enumerate(blocks):
+            anchors = ANCHOR.findall(body[prev:s]) + ANCHOR.findall(xml)
+            if anchors and kind == "p":
+                self.anchors[i] = anchors
+            prev = e
+        for ordinal, i in enumerate(bibliographies, 1):
+            match = BIB_LABEL.match(text(blocks[i][3]))
+            if not match or int(match[1] or match[2]) != ordinal:
+                # Leave author-date and mixed CSL bibliographies intact.
+                self.bibliographies = {}
+                break
+            self.bibliographies[i] = (ordinal, match[0])
+
+    def bookmark(self, kind, anchor, xml):
+        self.next_id += 1
+        key = (anchor or str(self.next_id)).encode("utf-8")
+        name = "mdr" + kind + hashlib.sha256(key).hexdigest()[:20]
+        while name in self.names:
+            name += "a"
+        self.names.add(name)
+        return name, (f'<w:bookmarkStart w:id="{self.next_id}" w:name="{name}" />'
+                      + xml + f'<w:bookmarkEnd w:id="{self.next_id}" />')
+
+    def heading(self, p, display):
+        title = html.unescape("".join(re.findall(r'<[wm]:t(?:\s[^>]*)?>(.*?)</[wm]:t>', p)))
+        number = display[:-len(title)].strip() if title and display.endswith(title) else ""
+        anchor = ANCHOR.search(p)
+        if anchor:
+            self.targets[anchor[1]] = ("heading", anchor[1], title, number)
+
+    def toc_target(self, p, anchor):
+        # Word removes the TOC's old bookmarks on full update. Body REF fields
+        # must keep a distinct, persistent target even when both cover one title.
+        start = p.index("</w:pPr>") + len("</w:pPr>")
+        name, content = self.bookmark("Toc", anchor, p[start:-len("</w:p>")])
+        return p[:start] + content + "</w:p>", name
+
+    def sequence(self, category, prefix, value):
+        ident = category
+        if prefix:
+            # Chapter and appendix series have independent counters.
+            ident += "_" + prefix[:-1]
+        reset = "" if self.sequences.get(ident, 0) + 1 == value else f" \\r {value}"
+        self.sequences[ident] = value
+        self.seq_count += 1
+        return field(f"SEQ {ident}{reset} \\* ARABIC", value)
+
+    def caption(self, p, index, figure):
+        m = LABEL.match(text(p))
+        if not m:
+            return p
+        owner = index - 1 if figure else index
+        anchors = self.anchors.get(owner, []) + (self.anchors.get(index, []) if figure else [])
+        anchor = anchors[-1] if anchors else None
+        seq = self.sequence(m[1], m[2], int(m[3]))
+        prefix = m[0][:-len(m[3])]
+        ref, label = self.bookmark("Fig" if figure else "Tab", anchor, run(prefix) + seq)
+        for name in anchors:
+            self.targets[name] = ("caption", ref, m[0], m[3])
+        stripped = _remove_prefix(p, m[0])
+        return re.sub(r"(?=<w:r\b)", lambda _: label, stripped, count=1)
+
+    def equation(self, p):
+        # Number only explicitly bookmarked, standalone equations.
+        if "<m:oMath" not in p or text(p).strip() or p.count("<m:oMath>") != 1:
+            return p
+        anchor = ANCHOR.search(p)
+        if not anchor or anchor.start() > p.index("<m:oMath"):
+            return p
+        n = self.sequences.get("公式", 0) + 1
+        ref, label = self.bookmark("Eq", anchor[1], run("(") + self.sequence("公式", None, n) + run(")"))
+        self.targets[anchor[1]] = ("equation", ref, f"({n})", str(n))
+        return p.replace("</w:p>", run("　") + label + "</w:p>")
+
+    def lists(self, parts, blocks, ordinary_ids):
+        word_lists.ordinary(parts, ordinary_ids)
+        if not self.bibliographies:
+            return
+        props = word_lists.bibliography(parts, len(self.bibliographies))
+        for idx, (ordinal, prefix) in self.bibliographies.items():
+            s, e, kind, p = blocks[idx]
+            p = _remove_prefix(p, prefix)
+            p = re.sub(r'<w:ind\b[^>]*/>|<w:tabs>.*?</w:tabs>|<w:numPr>.*?</w:numPr>', "", p, flags=re.S)
+            p = re.sub(r'<w:r>\s*<w:tab\s*/></w:r>', '', p, count=1) if '<w:tab' in p else p
+            p = re.sub(r'<w:pPr>\s*(?:<w:pStyle\b[^>]*/>)?', lambda m: m[0] + props, p, count=1)
+            anchors = self.anchors.get(idx, [])
+            if anchors:
+                anchor = anchors[-1]
+                # A range that starts at the paragraph boundary expands when Word
+                # moves a different list item immediately before it. Keep the REF
+                # target inside the entry, immediately after its first text run.
+                ref, marker = self.bookmark("Bib", anchor, "")
+                first = next((m for m in re.finditer(r'<w:r\b[^>]*>.*?</w:r>', p, re.S) if text(m[0]).strip()), None)
+                pos = first.end() if first else p.index("</w:p>")
+                p = p[:pos] + marker + p[pos:]
+                self.targets[anchor] = ("bib", ref, str(ordinal), str(ordinal))
+            blocks[idx] = (s, e, kind, p)
+
+    def links(self, xml):
+        def replace(m):
+            name, content = m.groups()
+            marker = FLAG.search(content)
+            mode = marker[1] if marker else None
+            label = text(content)
+            value = self.targets.get(name)
+            if mode == "page":
+                self.refs += 1
+                return page_field(value[1] if value else name)
+            if not value or mode == "literal":
+                return m[0]
+            kind, ref, title, number = value
+            switch = ""
+            tail = ""
+            if kind == "bib":
+                if label != number:
+                    return m[0]
+                # \t alone leaves the brackets from [%1] in Word.
+                switch = r" \n \# 0"
+            elif kind == "heading":
+                section = re.fullmatch(r'(\d+(?:\.\d+)*)(\s*[章节])', label)
+                if number and (mode == "number" or (not mode and section and section[1] == number)):
+                    switch, title = r" \w", number
+                    tail = run(section[2]) if section else ""
+                elif mode not in ("title", "auto") and label != title:
+                    return m[0]
+            elif mode not in ("auto", "number") and label.replace(" ", "") != title.replace(" ", ""):
+                return m[0]
+            self.refs += 1
+            return field(f"REF {ref}{switch} \\h", title) + tail
+        return FLAG.sub("", LINK.sub(replace, xml))
+
+
+def references(doc):
+    """Read split instruction runs as well as fields rewritten by Word on save."""
+    anchors = [h.get(W + "anchor") for h in doc.iter(W + "hyperlink") if h.get(W + "anchor")]
+    names = {b.get(W + "name") for b in doc.iter(W + "bookmarkStart")}
+    stack = []
+    codes = []
+    for node in doc.iter():
+        if node.tag == W + "fldChar":
+            kind = node.get(W + "fldCharType")
+            if kind == "begin":
+                stack.append([])
+            elif kind == "end" and stack:
+                codes.append("".join(stack.pop()).strip())
+        elif node.tag == W + "instrText" and stack:
+            stack[-1].append(node.text or "")
+        elif node.tag == W + "fldSimple":
+            codes.append(node.get(W + "instr", "").strip())
+    refs = []
+    for code in codes:
+        match = re.match(r'(REF|PAGEREF)\s+"?([^"\s]+)', code, re.I)
+        if match:
+            refs.append(match[2])
+    return anchors, codes, sorted((set(anchors) | set(refs)) - names)

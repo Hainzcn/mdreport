@@ -8,6 +8,11 @@ from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
 
+if __package__:
+    from . import page_cache
+else:
+    import page_cache
+
 
 def find_soffice():
     candidates = [shutil.which("soffice"), shutil.which("libreoffice"),
@@ -47,10 +52,14 @@ def _office_profile(work):
 
 def _convert(result, executable, work):
     started = time.monotonic()
+    source = page_cache.render_source(result, work)
+    fmt = "pdf"
+    if result.layout.get("cache_from_pdf"):
+        fmt = 'pdf:writer_pdf_Export:{"ExportBookmarksToPDFDestination":{"type":"boolean","value":"true"}}'
     with _office_profile(work) as root:
         profile = Path(root).as_uri()
         proc = subprocess.run([executable, "-env:UserInstallation=" + profile, "--headless",
-                               "--convert-to", "pdf", "--outdir", str(work), str(result.docx)],
+                               "--convert-to", fmt, "--outdir", str(work), str(source)],
                               capture_output=True, timeout=600)
     messages = ((proc.stdout or b"") + (proc.stderr or b"")).decode("utf-8", "replace").strip()
     result.trace["libreoffice"] = dict(seconds=round(time.monotonic() - started, 3),
@@ -71,6 +80,7 @@ def _inspect(result, pdf, page_review, requested):
     try:
         with page_review.pymupdf.open(str(pdf)) as doc:
             result.pages = len(doc)
+            page_cache.from_pdf(result, doc)
             if not reviewing:
                 return
             overviews, details, warnings = page_review.make_previews(doc, result.log.parent, requested,
@@ -83,6 +93,7 @@ def _inspect(result, pdf, page_review, requested):
             result.review.update(status="warnings" if warnings or invalid else "ready",
                                  flagged_pages=[item["page"] for item in details if item["codes"]],
                                  overviews=overviews, details=details)
+            result.review.update(page_review.index_pages(doc, overviews, details, warnings, result.layout))
     except Exception as exc:
         # MuPDF raises several native exception types. Never lose a valid PDF
         # because the optional image or page-count step failed.
@@ -96,6 +107,8 @@ def _inspect(result, pdf, page_review, requested):
 def render(result, executable, deliver_pdf, requested):
     reviewing = result.review["status"] == "not_run"
     if not executable:
+        if not (reviewing or deliver_pdf):
+            return 0
         if reviewing:
             result.review["status"] = "unavailable"
         missing = "PDF 未导出" if deliver_pdf else "预览未生成"
@@ -106,6 +119,8 @@ def render(result, executable, deliver_pdf, requested):
         import page_review
     except (ImportError, OSError, RuntimeError) as exc:
         page_review = None
+        if not (reviewing or deliver_pdf):
+            return 0
         if reviewing:
             result.review["status"] = "unavailable"
             result.issue("W403", f"预览需要 PyMuPDF，请运行 python -m pip install -U pymupdf。{exc}")
@@ -127,6 +142,9 @@ def render(result, executable, deliver_pdf, requested):
                 os.replace(fresh, target)
                 result.pdf = target
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        if not (reviewing or deliver_pdf):
+            result.trace["page_cache_error"] = str(exc)
+            return 0
         if result.review["status"] == "not_run":
             result.review["status"] = "failed"
         if deliver_pdf and not result.pdf:

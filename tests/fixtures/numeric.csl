@@ -1,0 +1,20 @@
+<style xmlns="http://purl.org/net/xbiblio/csl" version="1.0" class="in-text" default-locale="zh-CN">
+  <info>
+    <title>mdreport 数字引文测试</title>
+    <id>https://example.org/mdreport/numeric</id>
+    <updated>2026-12-28T00:00:00Z</updated>
+  </info>
+  <citation>
+    <layout prefix="[" suffix="]" delimiter=", ">
+      <text variable="citation-number"/>
+    </layout>
+  </citation>
+  <bibliography hanging-indent="true">
+    <layout suffix="。">
+      <text variable="citation-number" prefix="[" suffix="] "/>
+      <names variable="author" suffix=". "><name/></names>
+      <text variable="title"/>
+      <text variable="URL" prefix="。"/>
+    </layout>
+  </bibliography>
+</style>

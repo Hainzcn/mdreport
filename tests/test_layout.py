@@ -57,6 +57,8 @@ class Workspace(unittest.TestCase):
 
     def build(self, content, *args):
         self.md.write_text(content, encoding="utf8")
+        if ("--toc" in args or "--toc-depth" in args) and "--page-cache" not in args:
+            args += ("--page-cache", "libreoffice" if "--pdf" in args else "off")
         proc = subprocess.run([sys.executable, str(ENTRY), "build", str(self.md), "--json", *args],
                               cwd=self.root, capture_output=True, encoding="utf8", timeout=630)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -272,9 +274,9 @@ class PageChecks(Workspace):
             self.assertEqual([(s["first_page"], s["last_page"]) for s in sheets], [(1, 4), (5, 5)])
             self.assertEqual({(d["code"], d["page"], d.get("related_page")) for d in issues},
                              {("W306", 2, None), ("W308", 3, None), ("W305", 5, 4),
-                              ("W301", 5, None), ("W307", 5, None)})
+                              ("W301", 5, None), ("W309", 5, None)})
             self.assertEqual([d["page"] for d in details], [2, 3, 4, 5])
-            self.assertEqual(set(details[-1]["codes"]), {"W301", "W305", "W307"})
+            self.assertEqual(set(details[-1]["codes"]), {"W301", "W305", "W309"})
             # Both sides of a 4/5 split are marked, even on different sheets.
             self.assertEqual(details[-2]["codes"], ["W305"])
 
@@ -302,11 +304,13 @@ class PageChecks(Workspace):
                 page = doc.new_page(width=600, height=840)
                 paint(page)
                 issues = inspect_pages(doc, {"margins": (72, 68, 68, 68)})
-                hits = [d for d in issues if d["code"] == "W307"]
+                hits = [d for d in issues if d["code"] in ("W307", "W309")]
                 if not region:
                     self.assertFalse(hits)
                     continue
                 self.assertEqual([(d["region"], d["edge"]) for d in hits], [(region, edge)])
+                self.assertEqual(hits[0]["priority"], "P0" if region == "纸面" else "P1")
+                self.assertEqual(hits[0]["code"], "W309" if region == "纸面" else "W307")
                 self.assertGreater(hits[0]["excess_pt"], 0)
 
     def test_page_numbers_in_both_previews_and_unmodified_pdf(self):
@@ -455,7 +459,7 @@ class RenderedReports(Workspace):
                   "## 三、长表\n\n表 1　记录\n\n| ID | Measurement |\n|---|---|\n" +
                   "".join(f"| {i} | value_{i} |\n" for i in range(90)))
         self.build(source, "--review", "--pdf")
-        self.assertFalse({"W305", "W306", "W307", "W308"} & {d["code"] for d in self.result["diagnostics"]})
+        self.assertFalse({"W305", "W306", "W307", "W308", "W309"} & {d["code"] for d in self.result["diagnostics"]})
         with pymupdf.open(self.result["pdf"]) as doc:
             texts = [p.get_text() for p in doc]
             self.assertTrue(doc[0].get_image_info())

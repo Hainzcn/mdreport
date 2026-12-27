@@ -1,4 +1,6 @@
 """Optional, numbered PNG review images. Never annotate a delivery PDF."""
+import hashlib
+import json
 import math
 from pathlib import Path
 
@@ -69,7 +71,7 @@ def _overview_layout(rects):
     return width + 2 * GAP, y, tiles
 
 
-def _save_image(doc, numbers, flagged, target, corner, *, detail=False):
+def _save_image(doc, numbers, flagged, target, corner, regions, *, detail=False):
     rects = [doc[n - 1].rect for n in numbers]
     if detail:
         rect = rects[0]
@@ -88,6 +90,16 @@ def _save_image(doc, numbers, flagged, target, corner, *, detail=False):
                 zoom = min(width / rect.width, height / rect.height)
             pix = doc[n - 1].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom))
             _place(canvas, pix, left, top, n, n in flagged, corner, scale)
+            for issue in regions.get(n, []):
+                box = pymupdf.Rect(issue["bbox_pt"])
+                box = (box + (-2, -2, 2, 2)) & rect
+                if box.is_empty:
+                    continue
+                frame = pymupdf.Rect(left + box.x0 * zoom + 1, top + box.y0 * zoom + 1,
+                                     left + box.x1 * zoom - 1, top + box.y1 * zoom - 1)
+                if not frame.is_empty:
+                    color = (0.86, 0.06, 0.10) if issue["code"] == "W309" else (0.9, 0.43, 0.0)
+                    canvas.draw_rect(frame, width=max(1, zoom * .85), color=color)
         canvas.get_pixmap().save(str(target))
 
 
@@ -100,8 +112,10 @@ def make_previews(doc, directory: Path, requested, layout=None):
     corner = layout.get("page_number_corner", "left")
     per_sheet = layout.get("pages_per_sheet", PAGES_PER_SHEET)
     issues = inspect_pages(doc, layout)
-    flagged = {}
+    flagged, regions = {}, {}
     for issue in issues:
+        if "bbox_pt" in issue:
+            regions.setdefault(issue["page"], []).append(issue)
         for key in ("page", "related_page"):
             if key in issue:
                 flagged.setdefault(issue[key], []).append(issue["code"])
@@ -109,11 +123,40 @@ def make_previews(doc, directory: Path, requested, layout=None):
     for start in range(1, count + 1, per_sheet):
         last = min(start + per_sheet - 1, count)
         name = "overview.png" if count <= per_sheet else f"overview-{start:03d}-{last:03d}.png"
-        _save_image(doc, range(start, last + 1), flagged, directory / name, corner)
+        _save_image(doc, range(start, last + 1), flagged, directory / name, corner, regions)
         overviews.append({"first_page": start, "last_page": last, "path": str(directory / name)})
     for n in sorted(set(flagged) | set(requested)):
         if 1 <= n <= count:
             target = directory / f"page-{n:03d}.png"
-            _save_image(doc, [n], flagged, target, corner, detail=True)
+            _save_image(doc, [n], flagged, target, corner, regions, detail=True)
             details.append({"page": n, "path": str(target), "codes": flagged.get(n, [])})
     return overviews, details, issues
+
+
+def index_pages(doc, overviews, details, issues, layout):
+    """Diff one-based pages, independently of the current contact sheet layout."""
+    old = layout.get("previous_review", {})
+    confirmed = layout.get("reviewed_pages", set())
+    sheets = {n: group["path"] for group in overviews
+              for n in range(group["first_page"], group["last_page"] + 1)}
+    zooms = {item["page"]: item["path"] for item in details}
+    pages, changed, reused, pending = {}, [], [], []
+    for n, page in enumerate(doc, 1):
+        # Fixed pixel density, no review marks. Include the shape in the hash.
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5), alpha=False)
+        digest = hashlib.sha256(f"{pix.width}x{pix.height}:".encode())
+        digest.update(pix.samples_mv)
+        warnings = [d for d in issues if n in (d["page"], d.get("related_page"))]
+        signature = hashlib.sha256(json.dumps(warnings, sort_keys=True).encode()).hexdigest()
+        before = old.get(str(n), {})
+        same = (before.get("sha256") == digest.hexdigest() and before.get("warnings_sha256") == signature)
+        if not same:
+            changed.append(n)
+        reuse = same and (confirmed == "all" or n in confirmed or before.get("reviewed") is True)
+        (reused if reuse else pending).append(n)
+        pages[str(n)] = dict(overview=sheets[n], detail=zooms.get(n), sha256=digest.hexdigest(),
+                             warnings_sha256=signature, codes=[d["code"] for d in warnings],
+                             reviewed=reuse)
+    removed = sorted(int(key) for key in old if key not in pages)
+    return dict(page_map=pages, changed_pages=changed, removed_pages=removed, reused_pages=reused,
+                pending_pages=pending)

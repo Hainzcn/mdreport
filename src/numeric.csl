@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<style xmlns="http://purl.org/net/xbiblio/csl" version="1.0" class="in-text" default-locale="zh-CN">
+  <info>
+    <title>mdreport 顺序编码</title>
+    <id>https://example.org/mdreport/styles/numeric</id>
+    <updated>2026-12-28T00:00:00Z</updated>
+  </info>
+  <citation>
+    <layout prefix="[" suffix="]" delimiter=", ">
+      <text variable="citation-number"/>
+      <text variable="locator" prefix=", "/>
+    </layout>
+  </citation>
+  <bibliography hanging-indent="true">
+    <layout suffix=".">
+      <text variable="citation-number" prefix="[" suffix="] "/>
+      <group delimiter=". ">
+        <names variable="author">
+          <name delimiter=", "/>
+          <substitute><names variable="editor"/></substitute>
+        </names>
+        <text variable="title"/>
+        <text variable="container-title"/>
+        <group delimiter=", ">
+          <text variable="edition"/>
+          <group delimiter=": ">
+            <text variable="publisher-place"/>
+            <text variable="publisher"/>
+          </group>
+          <date variable="issued"><date-part name="year"/></date>
+          <group>
+            <text variable="volume"/>
+            <text variable="issue" prefix="(" suffix=")"/>
+          </group>
+          <text variable="page"/>
+        </group>
+        <text variable="note"/>
+        <choose>
+          <if variable="DOI"><text variable="DOI" prefix="https://doi.org/"/></if>
+          <else><text variable="URL"/></else>
+        </choose>
+      </group>
+    </layout>
+  </bibliography>
+</style>

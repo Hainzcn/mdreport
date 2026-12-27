@@ -4,8 +4,10 @@ import re
 from pathlib import Path
 
 if __package__:
+    from . import word_fields
     from .reporting import BuildError
 else:
+    import word_fields
     from reporting import BuildError
 
 FILTER = Path(__file__).resolve().with_name("references.lua")
@@ -17,7 +19,8 @@ def options(md, result, bibliography=(), csl=None, toc_depth=None):
     if csl and not bibliography:
         raise BuildError("E106", "--csl 需要与 --bibliography 一起指定。")
     if bibliography:
-        for flag, path in [("--bibliography", p) for p in bibliography] + ([("--csl", csl)] if csl else []):
+        style = csl or FILTER.with_name("numeric.csl")
+        for flag, path in [("--bibliography", p) for p in bibliography] + [("--csl", style)]:
             target = (md.parent / path).resolve()
             if not target.is_file():
                 raise BuildError("E106", f"请检查相对 Markdown 的文献库或 CSL 文件路径。{target}")
@@ -32,7 +35,7 @@ def pandoc_args(lines, result):
     # Only request Lua for local links, sections and heading numbering flags.
     use_filter = any(re.search(r"\]\(\s*<?#|^ {0,3}\[[^]]+\]:\s*<?#|mdreport-section|"
                                r"\{[^}]*?(?:\.(?:un)?numbered\b|\bnumbered\s*=|(?<!\S)-(?=\s|\}))|"
-                               r"\{-(?=\s|\})", line)
+                               r"\{-(?=\s|\})|(?i:<br\s*/?>)", line)
                      for line in lines)
     args = ["--lua-filter", str(FILTER)] if use_filter else []
     args.extend(result.layout.get("citation_args", []))
@@ -104,25 +107,22 @@ def section_break(out, start, end, current):
     out.append((start, end, "section", xml))
 
 
-def contents(entries, width):
-    """Write a linked outline, with a Word page-reference field for each heading."""
+def contents(entries, width, depth, parts, book):
+    """Nested page references are the initial result of one updatable TOC field."""
     if not entries:
         raise BuildError("E108", "目录没有可列的章节，请添加二级标题或调整 --toc-depth。")
     out = ['<w:p><w:pPr><w:keepNext/><w:spacing w:before="180" w:after="120"/>'
            '<w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="28"/></w:rPr>'
            '<w:t>目录</w:t></w:r></w:p>']
-    # Contents are regenerated from source on every build. Native PAGEREF fields
-    # let the renderer resolve page numbers without guessing Word pagination.
-    for level, title, anchor in entries:
+    styles = word_fields.toc_styles(parts, book, depth, width)
+    for index, (level, title, anchor) in enumerate(entries):
         title = html.escape(title)
-        out.append(
-            '<w:p><w:pPr><w:keepLines/><w:tabs>'
-            f'<w:tab w:val="right" w:leader="dot" w:pos="{width - 80}"/></w:tabs>'
-            '<w:spacing w:before="45" w:after="45"/>'
-            f'<w:ind w:left="{(level - 1) * 400}" w:firstLine="0"/></w:pPr>'
-            f'<w:hyperlink w:anchor="{anchor}"><w:r><w:t>{title}</w:t></w:r></w:hyperlink>'
-            '<w:r><w:tab/></w:r><w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r>'
-            f'<w:r><w:instrText xml:space="preserve"> PAGEREF {anchor} \\h </w:instrText></w:r>'
-            '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
-            '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>')
+        out.append(f'<w:p><w:pPr>{styles[level]}</w:pPr>')
+        if index == 0:
+            out.append(word_fields.begin(f'TOC \\o "1-{depth}" \\h \\z \\u'))
+        out.append(f'<w:hyperlink w:anchor="{anchor}"><w:r><w:t>{title}</w:t></w:r></w:hyperlink>'
+                   '<w:r><w:tab/></w:r>' + word_fields.page_field(anchor))
+        if index == len(entries) - 1:
+            out.append(word_fields.END)
+        out.append('</w:p>')
     return "".join(out)

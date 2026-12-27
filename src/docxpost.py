@@ -8,8 +8,8 @@
 处理内容：
   1. `#` 文档题目 → 标题（Title）；其余标题整体上移一级（heading N → heading N-1）
   2. 正文统一"正文文本"（Body Text，带首行缩进），清掉 pandoc 的 FirstParagraph/Compact
-  3. 表格：根据窗口自动调整、仅表头下一根横线、表内正文文本、表头加粗
-  4. `-` / `1.` 列表：正文文本样式 + 保留编号（清除样式首行缩进以免与悬挂缩进打架）
+  3. 表格按公式和正文分配列宽，表头与数据行使用不同的内部横线
+  4. 标题、普通列表与数字文献分别使用原生编号
   5. 图片与图题居中，超宽图片按版心宽度等比缩放
   6. 表题（"表 N …"）识别为表题注，并保证排在表格上方
 """
@@ -18,15 +18,18 @@ import math
 import re
 import unicodedata
 import zipfile
+from urllib.parse import unquote
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 if __package__:
-    from . import heading_numbers, publishing
+    from . import heading_numbers, publishing, word_fields, word_lists
     from .reporting import BuildError
 else:
     import heading_numbers
     import publishing
+    import word_fields
+    import word_lists
     from reporting import BuildError
 
 CM = 360000  # 1 cm = 360000 EMU
@@ -252,32 +255,32 @@ def numbering_indents(xml: str) -> dict:
 # --------------------------------------------------------------------------- #
 # 表格
 # --------------------------------------------------------------------------- #
-NONE_BORDERS = (
-    "<w:tblBorders>"
-    + "".join(f'<w:{s} w:val="none" w:sz="0" w:space="0" w:color="auto" />'
-              for s in ("top", "left", "bottom", "right", "insideH", "insideV"))
-    + "</w:tblBorders>"
-)
+def border(edge, spec, size):
+    val = spec.get("val", "single")
+    return (f'<w:{edge} w:val="{val}" w:sz="{spec.get("sz", size)}" '
+            f'w:space="0" w:color="{spec.get("color", "000000")}" />')
 
 
 def tbl_pr(cfg: dict, style_id: str = "Table") -> str:
     width = cfg.get("width_pct", 5000)
     layout = cfg.get("layout", "fixed")
+    borders = ""
+    if cfg.get("borders", "none") == "none":
+        edges = ("top", "left", "bottom", "right", "insideH", "insideV")
+        borders = "<w:tblBorders>" + "".join(
+            border(edge, cfg.get("row_border", {}), 4) if edge == "insideH"
+            else border(edge, {"val": "nil"}, 0) for edge in edges) + "</w:tblBorders>"
     return ("<w:tblPr>"
             f'<w:tblStyle w:val="{style_id}" />'
             f'<w:tblW w:type="pct" w:w="{width}" />'
-            f'<w:tblLayout w:type="{layout}" />'
-            + (NONE_BORDERS if cfg.get("borders", "none") == "none" else "")
+            f'{borders}<w:tblLayout w:type="{layout}" />'
             + '<w:tblLook w:val="0020" w:firstRow="1" w:lastRow="0" '
               'w:firstColumn="0" w:lastColumn="0" w:noHBand="0" w:noVBand="0" />'
             "</w:tblPr>")
 
 
 def header_border(cfg: dict) -> str:
-    b = cfg.get("header_border", {})
-    return ('<w:tcBorders><w:bottom w:val="%s" w:sz="%d" w:space="0" w:color="%s" />'
-            "</w:tcBorders>" % (b.get("val", "single"), int(b.get("sz", 8)),
-                                b.get("color", "000000")))
+    return "<w:tcBorders>" + border("bottom", cfg.get("header_border", {}), 8) + "</w:tcBorders>"
 
 
 def bold_run(run: str) -> str:
@@ -365,7 +368,64 @@ def column_widths(rows_text, total: int):
     return widths
 
 
-def process_table(tbl: str, book: StyleBook, cfg: dict, stats: dict) -> str:
+def math_width(omml):
+    """Conservative inline OMML width in ems. Never edit formula tokens."""
+    root = ET.fromstring('<root xmlns:m="urn:m" xmlns:w="urn:w">' + omml + '</root>')
+
+    def width(node):
+        tag = node.tag.split("}")[-1]
+        if tag == "t":
+            return sum(1.1 if c in "=≈+<>±≤≥" else .83 if c in "−×÷" or c.isupper()
+                       else .38 if c in "().,| " else .59 if ord(c) < 128 else .95 for c in node.text or "")
+        if tag.endswith("Pr"):
+            return 0
+        children = [width(n) for n in node]
+        if tag in ("f", "eqArr", "m"):
+            return max(children, default=0) + .4
+        if tag in ("sub", "sup", "deg"):
+            return .69 * sum(children)
+        if tag == "sSubSup":
+            return sum(children[:-2]) + max(children[-2:], default=0)
+        return sum(children) + {"d": .85, "rad": .85, "nary": 1.2}.get(tag, 0)
+    return width(root)
+
+
+def fit_formulas(rows, widths, cfg, layout, number):
+    if not widths:
+        return
+    total = sum(widths)
+    minimum = [min(700, w) for w in widths]
+    positions = layout.get("table_lines", [])
+    first = positions[number - 1] if number <= len(positions) else None
+    formulas = []
+    for row_idx, (_, _, row) in enumerate(rows, 1):
+        for col, cell in enumerate(re.findall(r"<w:tc>.*?</w:tc>", row, re.S)):
+            for formula in re.findall(r"<m:oMath>.*?</m:oMath>", cell, re.S):
+                need = math.ceil(math_width(formula) * 240) + 300
+                minimum[col] = max(minimum[col], need)
+                line = first + row_idx - 1 + (row_idx > 1) if first else None
+                formulas.append((row_idx, col, need, line))
+    if not formulas:
+        return
+    if cfg.get("auto_width", True) and sum(minimum) <= total:
+        # Fund narrow formula cells from text columns that can wrap naturally.
+        spare = [max(w - m, 0) for w, m in zip(widths, minimum)]
+        factor = (total - sum(minimum)) / max(1, sum(spare))
+        widths[:] = [m + int(d * factor) for m, d in zip(minimum, spare)]
+        widths[spare.index(max(spare))] += total - sum(widths)
+    for row, col, need, line in formulas:
+        item = dict(table=number, row=row, column=col+1, required_pt=round(need/20, 1),
+                    allocated_pt=round(widths[col]/20, 1))
+        if line:
+            item["line"] = line
+        layout.setdefault("formula_cells", []).append(item)
+        if need > widths[col]:
+            layout.setdefault("diagnostics", []).append(dict(
+                code="W310", message=f"表 {number} 第 {row} 行第 {col+1} 列公式预计需 {need/20:.1f} pt，"
+                f"列宽 {widths[col]/20:.1f} pt。请改用横向节或将完整公式移至表下，交付前检查裁切。", **item))
+
+
+def process_table(tbl: str, book: StyleBook, cfg: dict, stats: dict, layout) -> str:
     body_id = book.sid(cfg.get("cell_style", "Body Text"))
     tbl_style = book.sid(cfg.get("table_style", "Table"), book.sid("Table", "Table"))
 
@@ -386,8 +446,11 @@ def process_table(tbl: str, book: StyleBook, cfg: dict, stats: dict) -> str:
         rows_text.append([html.unescape("".join(T_RE.findall(c))).strip()
                           for c in re.findall(r"<w:tc>.*?</w:tc>", row, re.S)])
 
-    total = int(cfg.get("content_twips", 9000))
+    total = int(cfg.get("content_twips", 9000) * cfg.get("width_pct", 5000) / 5000)
     widths = column_widths(rows_text, total) if cfg.get("auto_width", True) else []
+    measured = widths or [int(n) for n in re.findall(r'<w:gridCol w:w="(\d+)"', tbl)]
+    if len(measured) == max(map(len, rows_text), default=0):
+        fit_formulas(rows, measured, cfg, layout, stats["tables"] + 1)
 
     # A row with more text than a page must be allowed to split. A short
     # table by row count can also be far too tall to chain together.
@@ -436,7 +499,7 @@ def process_table(tbl: str, book: StyleBook, cfg: dict, stats: dict) -> str:
                 tcpr += f'<w:tcW w:w="{widths[cidx]}" w:type="dxa" />'
             elif re.search(r"<w:tcW\b[^>]*/>", cell):
                 tcpr += re.search(r"<w:tcW\b[^>]*/>", cell).group(0)
-            if is_head:
+            if is_head and len(rows) > 1:
                 tcpr += header_border(cfg)
             tcpr += '<w:vAlign w:val="center" /></w:tcPr>'
 
@@ -499,7 +562,7 @@ def process_table(tbl: str, book: StyleBook, cfg: dict, stats: dict) -> str:
 # --------------------------------------------------------------------------- #
 # 图片
 # --------------------------------------------------------------------------- #
-def clamp_images(p: str, max_emu: int, max_height: int) -> str:
+def clamp_images(p: str, max_emu: int, max_height: int, requested=None) -> str:
     def fix(mm):
         dims = dict(re.findall(r'\b(cx|cy)="(\d+)"', mm[0]))
         if not {"cx", "cy"} <= dims.keys():
@@ -507,13 +570,39 @@ def clamp_images(p: str, max_emu: int, max_height: int) -> str:
         cx, cy = int(dims["cx"]), int(dims["cy"])
         if not cx or not cy:
             return mm[0]
-        scale = min(max_emu / cx, max_height / cy)
-        if scale >= 1:
+        scale = min((requested or cx) / cx, max_emu / cx, max_height / cy)
+        if scale == 1:
             return mm[0]
         return re.sub(r'\b(cx|cy)="(\d+)"',
-                      lambda m: f'{m[1]}="{max(1, int(int(m[2]) * scale))}"', mm[0])
+                      lambda m: f'{m[1]}="{max(1, round(int(m[2]) * scale))}"', mm[0])
 
     return re.sub(r'<(?:wp:extent|a:ext)\b[^>]*>', fix, p)
+
+
+def size_figure(p, layout, cfg, maximum, room, section):
+    # Pandoc may already have clipped an explicit width to the portrait page
+    # before the section marker has been translated to a real w:sectPr.
+    path = re.search(r'<pic:cNvPr\b[^>]*\bdescr="([^"]+)"', p)
+    source = unquote(html.unescape(path[1])) if path else None
+    requests = layout.get("image_requests", [])
+    item = next((req for req in requests if req["path"] == source), None)
+    if item:
+        requests.remove(item)
+    requested = item.get("width_cm") if item else None
+    body = cfg.get("content_twips", 9000) * EMU_PER_TWIP
+    if item and item.get("percent"):
+        requested = item["percent"] * body / (100 * CM)
+    scaled = clamp_images(p, maximum, room * EMU_PER_TWIP, round(requested * CM) if requested else None)
+    # Without explicit distances Writer reserves ~9 pt per side and shifts
+    # otherwise full-width images across the right margin.
+    scaled = scaled.replace("<wp:inline>", '<wp:inline distT="0" distB="0" distL="0" distR="0">')
+    extent = re.search(r'<wp:extent\b[^>]*\bcx="(\d+)"', scaled)
+    if extent:
+        layout.setdefault("figure_sizes", []).append(dict(section=section,
+            line=item["line"] if item else None, requested_cm=requested,
+            limit_cm=cfg.get("max_width_cm", 15.5), available_cm=round(body/CM, 3),
+            actual_cm=round(int(extent[1])/CM, 3)))
+    return scaled
 
 
 def set_run_size(p: str, half_points: int) -> str:
@@ -567,6 +656,10 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
     blocks = [(s, e, "tbl", body[s:e]) for s, e in tspan]
     blocks += [(s, e, "p", x) for s, e, x in paragraphs(body) if not inside(s, tspan)]
     blocks.sort(key=lambda b: b[0])
+    fields = word_fields.WordFields(doc, body, blocks, [
+        i for i, (_, _, kind, xml) in enumerate(blocks)
+        if kind == "p" and (book.name(get_pstyle(xml)) or "").lower() == "bibliography"])
+    ordinary_ids = set()
 
     body_id = book.sid(cfg.get("body_style", "Body Text"))
     cap_t_id = book.sid(cfg.get("table_caption_style", "Table Caption"))
@@ -578,7 +671,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
     body_names = {n.strip().lower() for n in cfg.get(
         "body_from", ["Body Text", "First Paragraph", "Compact"])}
     code_names = {"source code", "code-line"}
-    cap_re = re.compile(cfg.get("table_caption_pattern", r"^表\s*\d+"))
+    cap_re = re.compile(cfg.get("table_caption_pattern", r"^表\s*(?:[A-Za-z][.-])?\d+"))
     body_width, body_height = publishing.geometry(sect, cfg, layout)
     first_width = body_width
     max_emu = min(int(float(cfg.get("max_width_cm", 15.5)) * CM), body_width * EMU_PER_TWIP)
@@ -614,7 +707,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
 
     for idx, (s, e, kind, xml) in enumerate(blocks):
         if kind == "tbl":
-            out_blocks.append((s, e, "tbl", process_table(xml, book, cfg, stats)))
+            out_blocks.append((s, e, "tbl", process_table(xml, book, cfg, stats, layout)))
             continue
 
         p = xml
@@ -646,6 +739,8 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
             if (level == 1 and not seen_title and title_id and cfg.get("title_from_first_h1", True)
                     and not (layout.get("citation_args") and 'w:name="_bibliography"' in p)):
                 p = set_pstyle(heading_numbers.FLAG.sub("", p), title_id)
+                if "<w:br" in p:
+                    p = add_jc_center(p)
                 seen_title = True
                 toc_after = idx
                 stats["title"] += 1
@@ -656,6 +751,10 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
                     p = set_pstyle(p, target)
                 label = html.unescape("".join(re.findall(r'<[wm]:t(?:\s[^>]*)?>(.*?)</[wm]:t>', p)))
                 p, label = numbers.apply(p, new_level, label)
+                fields.heading(p, label)
+                original_anchor = word_fields.ANCHOR.search(p)
+                if original_anchor:
+                    layout.setdefault("outline_names", []).append((new_level, label, original_anchor[1]))
                 if target and target != book.sid(f"heading {new_level}"):
                     p = re.sub(r"<w:outlineLvl\b[^>]*/>", "", p)
                     p = insert_pPr(p, f'<w:outlineLvl w:val="{new_level - 1}" />')
@@ -665,7 +764,8 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
                     anchor = re.search(r'<w:bookmarkStart\b[^>]*w:name="([^"]+)"', p)
                     if not anchor:
                         raise BuildError("E108", "章节缺少目录书签，请在标题末尾添加 {#标识}。")
-                    toc_entries.append((new_level, label, anchor[1]))
+                    p, target_name = fields.toc_target(p, anchor[1])
+                    toc_entries.append((new_level, label, target_name))
             p = pagination(p, keep_next=True)
             out_blocks.append((s, e, "p", p))
             continue
@@ -679,6 +779,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
             p = pagination(p, keep_next=False)
             p = add_jc_center(p) if cfg.get("center_figures", True) else p
             layout["captions"].append(text)
+            p = fields.caption(p, idx, True)
             stats["figure_captions"] += 1
             out_blocks.append((s, e, "p", p))
             continue
@@ -687,6 +788,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
         if "<w:drawing>" in p:
             if cfg.get("center_figures", True):
                 p = add_jc_center(p)
+                p = set_ind(p, '<w:ind w:left="0" w:right="0" w:firstLine="0" w:firstLineChars="0" />')
             # Keep the whole chain small enough to fit on a fresh page. If a
             # title + heading + picture + caption exceed the body height,
             # renderers can discard the first keepNext even on an empty page.
@@ -704,8 +806,10 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
                 p = pagination(p, keep_next=True)
                 stats["bound_figures"] += 1
             room = max(body_height // 2, body_height - reserve)
-            scaled = clamp_images(p, max_emu, room * EMU_PER_TWIP)
-            if scaled != p:
+            scaled = re.sub(r"<w:drawing>.*?</w:drawing>",
+                            lambda m: size_figure(m[0], layout, cfg, max_emu, room, stats["sections"]),
+                            p, flags=re.S)
+            if re.findall(r"<wp:extent\b[^>]*>", scaled) != re.findall(r"<wp:extent\b[^>]*>", p):
                 stats["scaled_images"] += 1
             p = scaled
             stats["figures"] += 1
@@ -715,13 +819,14 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
         # ---- 表题：紧邻表格才认，且必须在表格上方
         is_caption = (bool(cap_re.match(text)) and len(text) <= 60
                       and "。" not in text
-                      and not re.match(r"^表\s*\d+\s*[与和是]", text))
+                      and not re.match(r"^表\s*(?:(?:[A-Za-z]|\d+)[.-])?\d+\s*[与和是]", text))
         prev_kind = out_blocks[-1][2] if out_blocks else None
         nxt_kind = blocks[idx + 1][2] if idx + 1 < len(blocks) else None
         if is_caption and (prev_kind == "tbl" or nxt_kind == "tbl"):
             cap_xml = set_pstyle(p, cap_t_id) if cap_t_id else p
             cap_xml = pagination(cap_xml, keep_next=True)
             layout["table_captions"].append(text)
+            cap_xml = fields.caption(cap_xml, idx, False)
             if prev_kind == "tbl" and nxt_kind != "tbl":
                 # 题注跑到了表格下方 → 让它在表格原来占的位置输出，表格顺延到后面
                 ts, te, _, tbl_xml = out_blocks.pop()
@@ -751,6 +856,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
 
         # ---- 正文 / 列表
         if name in body_names or not sid:
+            p = fields.equation(p)
             if body_id:
                 p = set_pstyle(p, body_id)
             if "<w:numPr>" in p:
@@ -758,10 +864,13 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
                 lvl = re.search(r'<w:ilvl w:val="([^"]*)"', p)
                 left, hang = indents.get(num.group(1) if num else "", {}) \
                     .get(lvl.group(1) if lvl else "0", ("720", "360"))
-                if cfg.get("list_hanging_twips"):
-                    hang = str(int(cfg["list_hanging_twips"]))
-                p = set_ind(p, f'<w:ind w:left="{left}" w:hanging="{hang}" '
-                                'w:firstLine="0" w:firstLineChars="0" />')
+                if cfg.get("list_hanging_twips") is None:
+                    p = set_ind(p, word_lists.list_indent(int(lvl[1]) if lvl else 0))
+                    if num:
+                        ordinary_ids.add(num[1])
+                else:
+                    hang = int(cfg["list_hanging_twips"] or hang)
+                    p = set_ind(p, f'<w:ind w:left="{left}" w:hanging="{hang}" />')
                 stats["lists"] += 1
             stats["body"] += 1
             out_blocks.append((s, e, "p", p))
@@ -771,18 +880,22 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
 
     # 依据（可能被换过序的）块序列重建 body
     numbers.write(parts)
+    fields.lists(parts, out_blocks, ordinary_ids)
     stats.update(numbered_headings=numbers.numbered, migrated_heading_numbers=numbers.migrated)
-    toc = publishing.contents(toc_entries, first_width) if toc_depth else ""
+    toc = publishing.contents(toc_entries, first_width, toc_depth, parts, book) if toc_depth else ""
+    layout["toc"] = toc_entries
     stats["toc_entries"] = len(toc_entries)
     buf, pos = [toc] if toc_after == -1 else [], 0
     for idx, (s, e, kind, xml) in enumerate(out_blocks):
         buf.append(body[pos:s])
-        buf.append(xml)
+        buf.append(fields.links(xml))
         if idx == toc_after:
             buf.append(toc)
         pos = max(pos, e)
     buf.append(body[pos:])
     new_body = "".join(buf)
+    stats.update(sequence_fields=fields.seq_count, reference_fields=fields.refs,
+                 numbered_bibliography=len(fields.bibliographies))
 
     parts["word/document.xml"] = (doc[:body_s] + new_body + sect + doc[sect_end:]).encode("utf-8")
 

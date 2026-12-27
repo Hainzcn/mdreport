@@ -19,6 +19,7 @@ function Pandoc(doc)
     local raw = el.caption and (el.caption.long or el.caption) or el.content
     local label = pandoc.utils.stringify(raw or {})
     local prefix = label:match("^图%s*%d+[%d.%-]*") or label:match("^表%s*%d+[%d.%-]*")
+        or label:match("^图%s*%a[.%-]%d+") or label:match("^表%s*%a[.%-]%d+")
     labels[id] = prefix or label
   end
   doc:walk({Header=register, Figure=register, Table=register, Div=register,
@@ -29,11 +30,19 @@ function Pandoc(doc)
     if not labels[id] then
       error("MDREPORT_E105 未找到交叉引用 #" .. id .. "，请核对目标标识。")
     end
+    local kind = nil
+    for _, name in ipairs({"page","number","title","literal"}) do
+      if el.classes:includes(name) then kind = name end
+    end
     if #el.content == 0 then
       if labels[id] == "" then
         error("MDREPORT_E105 请为指向 #" .. id .. " 的链接填写显示文字。")
       end
-      el.content = {pandoc.Str(labels[id])}
+      el.content = pandoc.Inlines({pandoc.Str(labels[id])})
+      kind = kind or "auto"
+    end
+    if kind then
+      el.content:insert(1, pandoc.RawInline("openxml", "<!--mdreport:ref:" .. kind .. "-->"))
       return el
     end
   end
@@ -49,6 +58,9 @@ function Pandoc(doc)
   -- Pandoc does not keep arbitrary heading attributes in DOCX. Carry an
   -- invisible flag through the writer, after resolving link display text.
   local function heading(el)
+    el = el:walk({RawInline=function(raw)
+      if raw.format == "html" and raw.text:lower():match("^<br%s*/?>$") then return pandoc.LineBreak() end
+    end})
     local value = el.attributes.numbered
     local yes = el.classes:includes("numbered") or value == "true"
     local no = el.classes:includes("unnumbered") or value == "false"
@@ -59,8 +71,8 @@ function Pandoc(doc)
     if yes or no then
       local flag = yes and "numbered" or "unnumbered"
       el.content:insert(1, pandoc.RawInline("openxml", "<!--mdreport:" .. flag .. "-->"))
-      return el
     end
+    return el
   end
   return doc:walk({Link=link, Div=section, Header=heading})
 end

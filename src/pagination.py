@@ -96,6 +96,38 @@ def _match(lines, labels, *, at_end=False):
     return None
 
 
+def _locate(excess, lines, layout):
+    """Attach a source line only for a unique match, never guess across duplicates."""
+    box = pymupdf.Rect(excess["bbox_pt"])
+    if not lines:
+        return
+    def distance(item):
+        r = item[0]
+        return abs(r.y0 - box.y0) + abs(r.x0 - box.x0)
+    ordered = sorted(lines, key=distance)
+    excess["nearby"] = ordered[0][1][:100]
+    sources = layout.get("source_lines", [])
+    if not sources:
+        return
+
+    def key(value):
+        value = re.sub(r"\\(?:lvert|rvert|left|right|mathrm|text|,|;)", "", value)
+        return re.sub(r'[^\w]+', '', _key(value)).replace("_", "")
+    if excess["kind"] == "图片":
+        captions = [s for r, s in lines if box.y1 - 4 <= r.y0 <= box.y1 + 48]
+        refs = [f for f in layout.get("image_requests_all", [])
+                if any(key(s) and key(s) in key(f["caption"]) for s in captions)]
+        if len(refs) == 1:
+            excess.update(line=refs[0]["line"], nearby=refs[0]["caption"][:100])
+        return
+    candidate = key(ordered[0][1])
+    if len(candidate) < 5:
+        return
+    matches = {i for i, line in sources if not line.startswith("![") and candidate in key(line)}
+    if len(matches) == 1:
+        excess["line"] = matches.pop()
+
+
 def inspect_pages(doc, layout):
     """Return independent findings; a split pair refers to both affected pages."""
     def labels(key):
@@ -118,8 +150,11 @@ def inspect_pages(doc, layout):
         if warning:
             issues.append(dict(page=n, code=warning[0], message=warning[1]))
         if excess:
+            _locate(excess, lines, layout)
+            clipped = excess["region"] == "纸面"
             msg = "{kind}超出{region}{edge}侧约 {excess_pt} pt，请核对边距、列宽或长行。".format(**excess)
-            issues.append(dict(page=n, code="W307", message=msg, **excess))
+            issues.append(dict(page=n, code="W309" if clipped else "W307", message=msg,
+                               priority="P0" if clipped else "P1", **excess))
         if lines:
             last = lines[-1][0]
             # A chart/figure underneath also counts as following content.
@@ -137,7 +172,7 @@ def inspect_pages(doc, layout):
                 if split and _key(split) == _key(previous_lines[-1][1]):
                     split = None
                 if not caption and "captions" not in layout and re.match(
-                        r"^(?:图|Fig(?:ure)?\.?)\s*\d+", lines[0][1], re.I):
+                        r"^(?:图|Fig(?:ure)?\.?)\s*(?:[A-Z][.-])?\d+", lines[0][1], re.I):
                     caption = lines[0][1]
                 above = any(b.y1 <= first.y0 + 5 for b in pictures)
                 if (caption and not above) or split:
@@ -145,4 +180,4 @@ def inspect_pages(doc, layout):
                     msg = f"图题“{name[:45]}”与第 {n-1} 页的插图疑似分离，请对照两页。"
                     issues.append(dict(page=n, related_page=n-1, code="W305", message=msg, label=name))
         previous_images, previous_lines = pictures, lines
-    return issues
+    return sorted(issues, key=lambda item: item.get("priority") != "P0")

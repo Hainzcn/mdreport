@@ -8,13 +8,14 @@ Markdown 报告导出工具。将 Markdown 源文件转换为 Word 文档，按�
 
 1. **版式与内容分离。** 正文字体、字号、页边距、页脚来自参考文档。代码样式、图片上限和表格规则由配置控制。
 2. **语义样式而非直接格式。** 标题、正文、题注、表格分别落到模板中对应的语义样式上（`heading N`、`Body Text`、`Table Caption` 等），便于将正文粘贴进其他文档后由目标模板重新适配。
-3. **中文报告的表格规范。** Markdown 与 pandoc 无法表达“仅表头下一条横线、无外框竖线、表头加粗、表格占满版心”这类要求，由后处理阶段直接改写文档 XML 实现。
+3. **中文报告的表格规范。** 表头加粗，标题行下方使用 1 磅横线，正文行间使用 0.5 磅横线。去掉外框与竖线，根据正文和单元格内公式的宽度分配列宽。
 
 处理流程：
 
 ```
 Markdown → 源文件检查 → Pandoc → 样式后处理 → 结构校验 → DOCX
-  按需从 DOCX 渲染一次 → 临时 PDF → 预览图和诊断 / 交付 PDF
+  可选的目录和引用页码缓存 → 优先按 Word 分页，回退到 LibreOffice
+  预览或 PDF → LibreOffice 导出一次 PDF → 页面检查、PNG 总览和可选交付 PDF
 ```
 
 ## 系统要求
@@ -26,8 +27,9 @@ Markdown → 源文件检查 → Pandoc → 样式后处理 → 结构校验 →
 | PyYAML | 6.0.3（已验证） | 读取配置 | `pip install pyyaml` |
 | LibreOffice | 26.8（已验证） | docx → PDF | 自动探测常见安装路径，或 `PATH` 中的 `soffice` |
 | PyMuPDF | 1.28.2（已验证） | 读取页数、生成预览和页面提示 | `python -m pip install pymupdf`，导出 PDF 本身无需它 |
+| Microsoft Word 和 pywin32 | Windows 下可选 | 计算 Word 首次打开所需的页码 | 安装 Word，在同一 Python 执行 `python -m pip install pywin32` |
 
-仅需 docx 时，可不安装 LibreOffice 与 PyMuPDF。
+不需要页码缓存时可用 `--page-cache off` 跳过分页。基础 DOCX 构建不依赖 Office。
 
 ## 安装与部署
 
@@ -54,7 +56,7 @@ python -m pip install pymupdf              # 需要预览时安装
 python src/mdreport.py doctor
 ```
 
-`doctor` 显示 Python、PyYAML、Pandoc、配置和模板的检查结果，单列 LibreOffice、PyMuPDF，分别报告 DOCX、PDF、预览是否具备运行条件。检查只读取配置和模板，探测版本，不生成文件或实际执行转换。只有必需项失败才返回 1。更换模板后可用 `styles` 逐项核对样式名。
+`doctor` 只读检查 Python、PyYAML、Pandoc、配置和模板，分别列出 LibreOffice、PyMuPDF、Windows Word 注册和 pywin32。Word 探测不启动应用，实际可用性以构建时的 `page_cache` 为准。只有必需项失败才返回 1。
 
 ## 快速开始
 
@@ -97,12 +99,15 @@ python src/mdreport.py build tests/fixtures/numbering.md --toc --pdf --agent --r
 python src/mdreport.py build tests/fixtures/publishing.md --profile academic --toc --bibliography sources.bib --review --pdf --agent -o dist/demo.docx
 ~~~
 
-- 目录按实际章节层级生成链接，页码使用 Word PAGEREF 域。传 `--toc-depth 2` 只显示前两级。增删章节后重新构建。
-- `## 实验结果 {#results}` 可用 `[](#results)` 或 `[指定文字](#results)` 引用。图表使用作者填写的编号，更新源文件后重新生成链接文字。
-- `[@key]` 使用本地文献库，支持自定义 CSL。文献库和 CSL 相对 Markdown 文件解析。交叉引用和分节由 Pandoc 自带的 Lua 过滤器机制处理，文献引用使用 citeproc。
+- `--toc` 生成一个可整体更新的 Word TOC 域，内含 PAGEREF。`--toc-depth 2` 只显示前两级。默认优先用 Word 只读打开新建的临时 DOCX 测量分页，将页码写回交付文件。不可用时尝试按 LibreOffice 渲染结果缓存。W409 表示未缓存，W410 表示当前页码来自 LibreOffice。
+- `## 实验结果 {#results}` 可用 `[](#results)` 引用标题文字、`[](#results){.number}` 引用章节编号、`[](#results){.page}` 引用页码。图表和带标识的独立公式使用 SEQ 计数，正文通过 REF 跳转并更新。自定文字可用 `[指定文字](#results){.literal}` 固定。
+- 在 Word 中修改后，全选更新域、更新整个目录，再检查前向引用。需要时再次更新域。保存重开后可用 `check 报告.docx` 检查失效书签。
+- `[@key]`、`[@first; @second]` 使用本地文献库。默认顺序编码 CSL 配合 Word 原生 `[1]` 列表与正文 REF。支持自定义 CSL，作者年份制保持原有格式。文献库和 CSL 相对 Markdown 文件解析。
 - `features` 给出目录项、文档内链接、参考文献段落和节数。详见 [长报告语法](skill/references/publishing.md)。
 
 ## 视觉复核
+
+预览和交付 PDF 共用一次 LibreOffice 导出。PyMuPDF 从同一份 PDF 读取文字、图片和线条的坐标，检查分页并绘制预览。只加 `--review` 时临时 PDF 会自动清理。若 `page_cache.renderer` 为 Word，目录页码按 Word 计算，预览页码按 LibreOffice 计算。交付 DOCX 时请在 Word 核对关键页。两种引擎的实测差异见[验证记录](docs/验证记录.md)。
 
 用 `--agent --review` 构建后，打开每个 `preview` 路径。总览根据纸张宽高自动分行，页间距为 4 像素，按从左到右、从上到下的顺序阅读。保留整页和页边距。默认每张最多四页，可用 `review.pages_per_sheet` 设为 1～6 页。长文档的文件名标明页段。
 
@@ -112,11 +117,16 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 - **W303** 提示正文区域疑似空白。优先使用模板页边距，纸张尺寸无法对应时忽略顶部和底部各约 7.5%。
 - **W305** 提示图与图题跨页。对照 `page` 和 `related_page`，两页都生成高清图。通过 DOCX 的题注文字匹配下一页页首和上一页的图像位置。
 - **W306 / W308** 提示页尾标题或表题下未发现正文、图片或表格。使用 DOCX 段落样式、PDF 书签和渲染位置，排除页脚页码。
-- **W307** 比较文字、图片、绘图和表格线的边界与版心、纸面。每页记录最突出的越界对象，优先报告纸面截断。JSON 中给出 `kind`、`region`、`edge`、`excess_pt` 和 `bbox_pt`，坐标以页面左上角为原点，单位为磅。
+- **W309 / W307** 分别表示超出纸面和超出版心，预览使用红框和橙框。先排查疑似裁切的 W309。每页保留最突出的越界对象。JSON 给出 `priority`、`kind`、`region`、`edge`、`excess_pt` 和 `bbox_pt`。坐标原点为左上角，单位为磅。可定位时附附近文字和源行。
+- **W310** 表示公式预计无法放入单元格，提供表号、行列、所需与分配宽度。建议复核实际页面，必要时使用横向节。
 - 同页可有多条诊断。`review.flagged_pages` 列出红底页码，`review.details[].codes` 给出高清页对应的编号。自定义页框、特别浅的内容、多栏、分节或 PDF 文字无法提取时可能误报或漏报。
 - `review: ready` 和 `review: warnings` 表示预览可查看。仍需实际检查分页、图题分离、表格越界等问题。LibreOffice 和 Word 的分页可能不同。工具不为消除警告修改报告。
 
 本次预览和详细日志位于实际输出文件旁的 `.mdreport/<文档名>/run-<唯一标识>/`。每次构建使用独立目录，保留 `build.json` 和本次生成的 PNG。临时 PDF 和渲染器工作目录会被清理。只认本次输出的路径，旧成品不会被当作转换结果。日志和图片可能含原文与本机路径，交付时按需选择。
+
+### 增量复核
+
+`review.page_map["18"]` 直接定位第 18 页所在总览和高清图，附未加标记页面的像素 SHA-256 及告警摘要。用 `--review-against 上次的build.json` 对照同一源文件，`changed_pages` 包含画面或警告变化的页，`removed_pages` 列出移除页。`--reviewed-pages 1,3` 表示已实际查看基准的第 1、3 页。只有已确认、画面和警告均相同的页面才计入 `reused_pages`。其余页面列在 `pending_pages`。未确认的页面即使没变也需复核。只有确实看过全部基准页才用 `all`。
 
 ## 命令行接口
 
@@ -134,7 +144,7 @@ python src/mdreport.py import-template <sample.docx> --name <name> [--project <d
 |---|---|---|
 | `doctor` | 只读环境自检 | 必需项、可选项和可用能力 |
 | `build` | 转换、样式后处理、XML 合法性校验 | `.docx`；指定 `--pdf` 时附带 PDF |
-| `check` | 只读检查，不修改文件 | 汉字数、标题数、表格数、图片数、表题数及问题清单 |
+| `check` | 只读检查 Markdown 或 Word 文件 | 返回 Markdown 摘要与诊断，或 DOCX 中的失效书签与引用 |
 | `pdf` | 已有 docx 转 PDF | `.pdf`，附带页数 |
 | `styles` | 检查模板的常用样式 | 文本列出匹配情况，JSON 给出候选与角色映射 |
 | `profiles` | 列出内置和项目模板 | 名称、配置路径 |
@@ -145,7 +155,10 @@ python src/mdreport.py import-template <sample.docx> --name <name> [--project <d
 | `-o, --output` | `build` | 输出路径；扩展名非 `.docx` 时自动修正。缺省为输入文件同名 `.docx` |
 | `--pdf` | `build` | 转换完成后调用 LibreOffice 导出 PDF |
 | `--review` | `build` | 生成总览、可疑页提示和对应的高清图。单独使用时不发布 PDF |
-| `--review-pages` | `build` | 额外保留指定高清页，页码从 1 开始，逗号分隔，自动启用预览 |
+| `--review-pages` | build | 指定高清页，页码从 1 开始，逗号分隔，自动启用预览 |
+| `--review-against`、`--reviewed-pages` | build | 基准日志与已实际复核的基准页码 |
+| `--preflight` | build、check | 同时检查题注与占位，可分别使用 `--check-captions`、`--check-placeholders` |
+| `--page-cache` | build | `auto` 优先 Word，也可选 `word`、`libreoffice`、`off` |
 | `--agent` | build、check、pdf | 精简文本。构建时若同类源文件诊断超过 5 条，可在日志中查看完整列表 |
 | `--json` | 所有子命令 | 标准输出只返回一个 JSON 对象。与 `--agent` 互斥 |
 | `--rebuild-ref` | `build` | 强制从 `reference.source` 重新抽取参考文档 |
@@ -196,17 +209,17 @@ build 会先执行源文件检查。缺图、标题跳级、表格列数错误�
 | `###` | heading 2（标题 2） | 章号与节号用阿拉伯数字，如 2.2 |
 | `####` | heading 3（标题 3） | 如 2.2.1，切换上级后从 1 开始 |
 | 正文段落 | Body Text（正文文本） | 由 First Paragraph / Compact / Text Body 归位；保留首行缩进 |
-| 列表项 | Body Text + 保留 `numPr` | 补充悬挂缩进 240 twips |
+| 列表项 | Body Text + 原生编号 | 左侧和首行各缩进 1 字符，嵌套层级相对缩进 |
 | `表 N　…` | Table Caption（表题） | 放在表格上方，随首行分页 |
 | 图片 | Captioned Figure + Image Caption | 居中，限制版心宽高，预留紧邻标题与图题的空间，图片跟随下方图题 |
-| 表格 | Table | 表头下 1 pt 横线，跨页重复表头。普通行避免拆分，过高行允许跨页。数据不超过 10 行且预计可容纳时尽量同页 |
+| 表格 | Table | 表头下 1 pt、数据行间 0.5 pt 横线，跨页重复表头。普通行避免拆分，过高行允许跨页。小表尽量同页 |
 | 代码块 | Source Code | 保留缩进、换行与语法标识，短块尽量同页，长块允许跨页 |
 
 标题、图片段和表题使用 Word 原生 `keepNext`，题注和短代码块使用 `keepLines`。代码允许长标识符在字符间折行，不向源代码插入额外字符。参见 [Microsoft 的 WordWrap 属性说明](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.wordwrap?view=openxml-3.0.1)。显式分页和复杂模板仍需用渲染结果复核。
 
 ## 配置
 
-默认规则见 `src/profile.yaml`。项目 YAML 可用 `extends: default` 继承默认配置并覆盖指定字段。
+默认规则见 `src/profile.yaml`。项目 YAML 可继承 `default`、`academic` 或另一个 YAML，未覆盖的模板路径相对定义它们的文件解析。循环继承报告 E201。
 
 ```yaml
 reference:
@@ -227,7 +240,7 @@ styles:
   code: Source Code
   shift_headings: true      # true：heading N → heading N-1
   title_from_first_h1: true # true：首个 # 视为文档题目
-  list_hanging_twips: 240   # 列表悬挂缩进，0 表示沿用编号定义
+  # list_hanging_twips: 240  # 旧项目可显式恢复固定悬挂缩进
   info_line_pattern: '^姓名' # 命中的封面信息行居中且不缩进，留空禁用
   info_line_size_hp: 19     # 信息行字号，单位半磅；0 表示沿用正文
 
@@ -240,6 +253,7 @@ table:
   layout: fixed             # fixed：使用本工具计算的列宽；autofit：交由排版软件重算
   borders: none             # none：不写外框与竖线
   header_border: {val: single, sz: 8, color: "000000"}
+  row_border: {val: single, sz: 4, color: "000000"}
   cell_style: Body Text
   cell_indent_zero: true    # 单元格首行不缩进
   header_bold: true
@@ -310,7 +324,7 @@ python src/build_reference.py 样板.docx 参考.docx
 1. **转换。** 以参考文档作为 pandoc `--reference-doc`，保留 `pipe_tables`、`tex_math_dollars` 等扩展；`--wrap=none` 避免 pandoc 重排段落；`--resource-path` 指向源文件目录以解析图片。
 2. **样式归位。** pandoc 对首段与表格单元格分别输出 `First Paragraph`、`Compact`，后处理统一归位到 `Body Text`；标题按 `shift_headings` 整体上移一级；首个 `#` 映射为 Title。
 3. **表格规范化。** 按当前节的纸张和边距计算版心宽度，据此分配列宽。表头重复，普通行避免拆分，超高行允许跨页。
-4. **列宽分配。** 按字符宽度估算：ASCII 字符计 110 twips，中文与全角字符计 220 twips。短列以内容理想宽度为下限以避免折行，长文本列吸收剩余压缩，确保 `ecapa_int8_dynamic.onnx` 一类不可断词的内容不被拆分。
+4. **列宽分配。** 用正文字符、不可断词和可编辑 OMML 公式的估算宽度分配各列。先为公式留出空间，再在允许折行的列间调整。未修改公式表达式。详细日志 `trace.formula_cells` 和 `trace.figure_sizes` 分别记录单元格和分节图片测量值。
 5. **题注与图片。** 识别表题并移至表格上方。图片与下方图题绑定，预留标题和题注高度，按版心宽高等比缩放。
 6. **校验。** 检查包内 XML、所用样式、图片尺寸和资源关系，比较后处理前后的数学对象、绘图和表格数量。使用文档内链接时核对目标书签。通过后发布 DOCX，输出实际路径。
 
@@ -331,7 +345,7 @@ python src/build_reference.py 样板.docx 参考.docx
 
 ## 已知限制
 
-- **目录和交叉引用。** 章节文字和链接在构建时生成。阅读器没有更新 PAGEREF 域时，目录页码可能为空。Word 和 LibreOffice 的实际分页可能不同。
+- **目录和交叉引用。** Word 与 LibreOffice 可按不同方式分页。使用 `--page-cache word` 时若 Word 无法测量页码，会明确报告 W409。文档仍含可更新的目录。交付前核对目标应用中的实际分页。
 - **样板和分节。** 导入仅采用最后一节的页面设置与简单页眉页脚，页眉页脚中的文字需自行核对。含图片或外部关系的复杂页眉页脚会跳过。新报告可使用横竖向分节，未提供独立封面、分节页码重启或逐节更换页眉。
 - **公式依赖 pandoc 的 OMML 转换**，字体与编号规则由模板决定。
 - **不支持单元格合并。** Markdown 表格语法不具备该能力，需要合并时应在 Word 中另行处理。
@@ -340,7 +354,7 @@ python src/build_reference.py 样板.docx 参考.docx
 
 ## 分页回归
 
-默认的 unittest 命令检查 XML、模拟 PDF、诊断位置、PNG 标记、模板导入、标题编号和长报告功能。Windows PowerShell 下可额外开启五项 LibreOffice 实测，需要安装 PyMuPDF 和 LibreOffice。
+默认 unittest 覆盖 XML、模拟 PDF、诊断、预览标注、模板导入和长报告。开启 LibreOffice 实测需要 PyMuPDF。可另设 `$env:MDREPORT_WORD_TESTS = "1"` 在安装 Word 和 pywin32 的 Windows 上，用独立 Word 实例运行临时副本的编辑与保存重开测试。
 
 ~~~powershell
 $env:MDREPORT_RENDER_TESTS = "1"
@@ -351,4 +365,4 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.1.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.2.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。

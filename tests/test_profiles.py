@@ -128,7 +128,7 @@ class ProfileTests(unittest.TestCase):
                 dst.writestr(name, data)
         info = self.cli("import-template", minimal, "--name", "极简", "--project", self.work, "--confirm")
         self.assertGreater(info["extracted"]["styles_added"], 1)
-        data = self.cli("build", self.md, "--profile", "极简", "--toc")
+        data = self.cli("build", self.md, "--profile", "极简", "--toc", "--page-cache", "off")
         self.assertEqual(data["features"]["toc_entries"], 1)
         with ZipFile(data["docx"]) as z:
             book = ET.fromstring(z.read("word/styles.xml"))

@@ -53,7 +53,11 @@ class Publishing(unittest.TestCase):
         return data
 
     def test_toc(self):
-        data = self.run_cli("toc.md", "--toc-depth", "2")
+        data = self.run_cli("toc.md", "--toc-depth", "2", "--page-cache", "off")
+        self.assertEqual(data["page_cache"]["status"], "uncached")
+        self.assertIn("W409", [d["code"] for d in data["diagnostics"]])
+        self.assertEqual([i.text.strip() for i in self.doc.iter(W+"instrText") if "TOC " in i.text],
+                         [r'TOC \o "1-2" \h \z \u'])
         self.assertEqual(data["features"]["toc_entries"], 3)
         self.assertTrue(self.text.startswith("目录层级测试目录一、计算方法1.1 数据采集二、实验结果计算方法"))
         self.assertEqual(self.text.count("数据质量"), 1)
@@ -81,6 +85,7 @@ class Publishing(unittest.TestCase):
         self.assertEqual(data["features"]["bibliography_entries"], 1)
         self.assertIn("参考文献", self.text)
         self.assertIn("Motion Data for a Typesetting Test", self.text)
+        self.assertTrue(any("REF mdrBib" in t.text for t in self.doc.iter(W+"instrText")))
         self.assertNotIn("@demo", self.text)
         self.assertEqual(data["features"]["internal_links"], 1)
 
@@ -147,10 +152,11 @@ class Publishing(unittest.TestCase):
     @unittest.skipUnless(pymupdf and os.environ.get("MDREPORT_RENDER_TESTS") == "1",
                          "Set MDREPORT_RENDER_TESTS=1 for LibreOffice")
     def test_combined_pdf(self):
-        data = self.run_cli("publishing.md", "--toc", "--bibliography", "sources.bib",
+        data = self.run_cli("publishing.md", "--toc", "--page-cache", "libreoffice", "--bibliography", "sources.bib",
                             "--profile", "academic", "--review", "--pdf")
         self.assertEqual(data["features"], dict(toc_entries=9, internal_links=14, bibliography_entries=1, sections=3))
         self.assertEqual(data["counts"]["equations"], 6)
+        self.assertEqual(data["page_cache"]["count"], 9)
         self.assertEqual(data["review"]["flagged_pages"], [])
         with pymupdf.open(data["pdf"]) as doc:
             self.assertEqual([p.rect.width > p.rect.height for p in doc], [False, True, False])

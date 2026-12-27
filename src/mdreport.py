@@ -24,6 +24,9 @@ sys.path.insert(0, str(HERE))
 import docxpost  # noqa: E402
 import profiles  # noqa: E402
 import publishing  # noqa: E402
+import source_checks  # noqa: E402
+import word_fields  # noqa: E402
+import page_cache  # noqa: E402
 from rendering import find_soffice, render, tool_version  # noqa: E402
 from reporting import BuildError, Result  # noqa: E402
 
@@ -38,31 +41,39 @@ except ImportError:  # pragma: no cover
 # --------------------------------------------------------------------------- #
 # 配置
 # --------------------------------------------------------------------------- #
-def load_profile(path: Path) -> dict:
+def load_profile(path: Path, parents=()) -> dict:
     if yaml is None:
         raise BuildError("E200", "缺少 PyYAML，请运行 python -m pip install PyYAML")
+    path = path.resolve()
+    if path in parents or len(parents) >= 32:
+        chain = " → ".join(p.name for p in (*parents, path))
+        raise BuildError("E201", f"配置循环继承或继承过深。{chain}")
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         raise BuildError("E201", f"请检查 YAML 配置 {path}。{exc}") from exc
     if isinstance(raw, dict) and "extends" in raw:
-        if raw.pop("extends") != "default" or path.resolve() == DEFAULT_PROFILE.resolve():
-            raise BuildError("E201", "项目配置可使用 extends: default 继承默认配置。")
-        base = load_profile(DEFAULT_PROFILE)["raw"]
+        parent = raw.pop("extends")
+        if not isinstance(parent, str) or not parent.strip():
+            raise BuildError("E201", "extends 请填写内置配置名或 YAML 路径。")
+        base_path = profiles.BUNDLED.get(parent)
+        if base_path is None:
+            if Path(parent).suffix.lower() not in (".yaml", ".yml"):
+                raise BuildError("E201", f"未找到内置配置 {parent}，也可使用相对 YAML 路径。")
+            base_path = path.parent / parent
+        base = load_profile(base_path, (*parents, path))["raw"]
         for key, value in raw.items():
             if isinstance(value, dict) and isinstance(base.get(key), dict) and key != "reference":
                 base[key].update(value)
             else:
                 base[key] = value
         raw = base
-        if isinstance(raw.get("reference"), dict) and isinstance(raw["reference"].get("file"), Path):
-            raw["reference"]["file"] = str(raw["reference"]["file"])
     if not isinstance(raw, dict) or not isinstance(raw.get("reference"), dict) or not raw["reference"].get("file"):
         raise BuildError("E201", f"请在 {path} 指定 reference.file")
 
     for key in ("file", "source"):
         if raw["reference"].get(key):
-            if not isinstance(raw["reference"][key], str):
+            if not isinstance(raw["reference"][key], (str, Path)):
                 raise BuildError("E201", f"请在 {path} 将 reference.{key} 设为文件路径")
             raw["reference"][key] = path.resolve().parent / raw["reference"][key]
     for key in ("styles", "checks", "table", "figure", "code", "review", "pandoc", "numbering"):
@@ -76,6 +87,12 @@ def load_profile(path: Path) -> dict:
         if role in st and (not isinstance(st[role], str) or not st[role].strip()):
             raise BuildError("E201", f"styles.{role} 请填写 Word 样式名。")
     tb = raw.get("table", {})
+    for name in ("header_border", "row_border"):
+        spec = tb.get(name, {})
+        if (not isinstance(spec, dict) or spec.get("val", "single") not in ("none", "nil", "single", "double", "dotted", "dashed")
+                or type(spec.get("sz", 4)) is not int or not 0 <= spec.get("sz", 4) <= 96
+                or not re.fullmatch(r"(?:[A-Fa-f0-9]{6}|auto)", str(spec.get("color", "000000")))):
+            raise BuildError("E201", f"请检查 table.{name} 的 val、sz（0～96）和六位颜色值。")
     fg = raw.get("figure", {})
     code = raw.get("code", {})
     numbering = raw.get("numbering", {})
@@ -118,10 +135,10 @@ def load_profile(path: Path) -> dict:
         "numbering": numbering,
         "shift_headings": st.get("shift_headings", True),
         "title_from_first_h1": st.get("title_from_first_h1", True),
-        "table_caption_pattern": ck.get("table_caption_pattern", r"^表\s*\d+"),
+        "table_caption_pattern": ck.get("table_caption_pattern", r"^表\s*(?:[A-Za-z][.-])?\d+"),
         "center_figures": fg.get("center", True),
         "max_width_cm": fg.get("max_width_cm", 15.5),
-        "list_hanging_twips": st.get("list_hanging_twips", 0),
+        "list_hanging_twips": st.get("list_hanging_twips"),
         "info_line_pattern": st.get("info_line_pattern", ""),
         "info_line_size_hp": st.get("info_line_size_hp", 0),
     }
@@ -214,7 +231,7 @@ def parse_md(md: Path, cfg: dict):
             tables.append(i)
         t = re.sub(r"^\[(.+)\]\{#[^}]+\}$", r"\1", line.strip())
         if (caption.match(t) and len(t) <= 60 and "。" not in t
-                and not re.match(r"^表\s*\d+\s*[与和是]", t)):
+                and not re.match(r"^表\s*(?:(?:[A-Za-z]|\d+)[.-])?\d+\s*[与和是]", t)):
             captions.append((i, t))
         for match in re.finditer(r'(?<!\\)!\[[^\]]*\]\((<[^>]+>|(?:[^()]|\([^()]*\))+)\)', text):
             path = re.sub(r"""\s+(?:"[^"]*"|'[^']*')$""", "", match[1].strip()).strip("<>")
@@ -227,6 +244,7 @@ def parse_md(md: Path, cfg: dict):
 def check_source(md: Path, prof: dict, result: Result):
     info = parse_md(md, prof["cfg"])
     lines = info["lines"]
+    source_checks.inspect_source(info, prof["cfg"], result)
     publishing.pandoc_args(lines, result)
     prev = 0
     for ln, lv, txt in info["headings"]:
@@ -349,6 +367,13 @@ def build_docx(md, out, prof, result, rebuild):
         before = validate_docx(tmp)
         result.trace["postprocess"] = docxpost.process(tmp, tmp, prof["cfg"], verbose=False,
                                                       layout=result.layout)
+        for issue in result.layout.get("diagnostics", []):
+            result.issue(**issue)
+        for key in ("figure_sizes", "formula_cells"):
+            if key in result.layout:
+                result.trace[key] = result.layout[key]
+        if result.layout.get("toc") or result.trace["postprocess"]["reference_fields"]:
+            page_cache.prepare(tmp, result)
         counts = validate_docx(tmp, final=True)
         if counts != before:
             raise BuildError("E301", "后处理改变了公式、图片或表格数量，请检查模板与源文档")
@@ -356,13 +381,11 @@ def build_docx(md, out, prof, result, rebuild):
         if result.trace["publishing"]["pandoc_args"] or result.layout.get("toc_depth"):
             with zipfile.ZipFile(tmp) as z:
                 doc = ET.fromstring(z.read("word/document.xml"))
-            w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-            names = {b.get(w + "name") for b in doc.iter(w + "bookmarkStart")}
-            links = [h.get(w + "anchor") for h in doc.iter(w + "hyperlink") if h.get(w + "anchor")]
-            if not set(links) <= names:
-                raise BuildError("E105", "生成的文档有未解析的内部链接，请核对标识及对应的 Word 书签。")
+            links, _, bad = word_fields.references(doc)
+            if bad:
+                raise BuildError("E105", "生成的文档有未解析的书签或引用。" + ", ".join(bad))
             stats = result.trace["postprocess"]
-            result.features = dict(toc_entries=stats["toc_entries"], internal_links=len(links),
+            result.features = dict(toc_entries=stats["toc_entries"], internal_links=len(links) + stats["reference_fields"],
                                    bibliography_entries=stats["bibliography_entries"], sections=stats["sections"])
         result.docx = publish_docx(tmp, out, result)
 
@@ -370,14 +393,40 @@ def build_docx(md, out, prof, result, rebuild):
 FILE_ERRORS = (OSError, ValueError, KeyError, TypeError, ET.ParseError, ExpatError, zipfile.BadZipFile, re.error)
 
 
+def previous_review(md, result):
+    log = result.layout.get("review_against")
+    if not log:
+        return
+    try:
+        previous = json.loads(log.read_text(encoding="utf-8-sig"))
+        if (not isinstance(previous, dict) or previous.get("command") != "build"
+                or Path(previous["source"]["path"]).resolve() != md
+                or previous["review"]["status"] not in ("ready", "warnings")):
+            raise ValueError("请使用同一 Markdown 上一次成功生成预览的 build.json")
+        pages = previous["review"]["page_map"]
+        if (not isinstance(pages, dict) or not pages
+                or any(not n.isdecimal() or not isinstance(info, dict) for n, info in pages.items())):
+            raise ValueError("缺少有效页码映射")
+        confirmed = result.layout["reviewed_pages"]
+        if confirmed != "all" and any(str(n) not in pages for n in confirmed):
+            raise ValueError("复核页码超出基准文档范围")
+        result.layout["previous_review"] = pages
+        result.trace.update(review_against=str(log.resolve()), reviewed_pages=(
+            "all" if confirmed == "all" else sorted(confirmed)))
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        raise BuildError("E111", f"复核基准无效，请核对 build.json 和已复核页码。{exc}") from exc
+
+
 def cmd_build(md: Path, out: Path, prof=None, do_pdf=False, *, profile_path=DEFAULT_PROFILE,
               review=False, pages=(), mode="text", rebuild=False, bibliography=(), csl=None,
-              toc_depth=None) -> int:
+              toc_depth=None, options=None) -> int:
     result = Result("build", review)
+    result.layout.update(options or {})
     md, out = md.resolve(), out.absolute()
     result.trace.update(input=str(md), requested_output=str(out), pdf_requested=do_pdf,
                         review_requested=review, requested_pages=sorted(pages))
     try:
+        previous_review(md, result)
         publishing.options(md, result, bibliography, csl, toc_depth)
         if prof is None:
             result.trace["profile"] = str(profile_path.resolve())
@@ -394,8 +443,9 @@ def cmd_build(md: Path, out: Path, prof=None, do_pdf=False, *, profile_path=DEFA
     if review and not result.log:
         result.review["status"] = "failed"
     code = 0
-    if do_pdf or (review and result.log):
+    if do_pdf or (review and result.log) or result.layout.get("cache_from_pdf"):
         code = render(result, find_soffice(), do_pdf, set(pages))
+    page_cache.finish(result)
     return result.finish(code, mode)
 
 
@@ -481,8 +531,11 @@ def cmd_doctor(profile_path, as_json=False):
         mupdf = record("PyMuPDF", False, True, page_review.pymupdf.__file__, page_review.pymupdf.VersionBind)
     except (ImportError, OSError, RuntimeError, AttributeError) as exc:
         mupdf = record("PyMuPDF", False, False, f"预览需运行 python -m pip install -U pymupdf。{exc}")
+    word = page_cache.word_available()
+    record("Word", False, word, "Word 已注册，已找到 pywin32。实际分页以构建结果为准。" if word
+           else "按 Word 分页缓存页码需 Windows、Microsoft Word 和 pywin32。")
     ok = all(x["ok"] for x in checks if x["required"])
-    ready = dict(docx=ok, pdf=ok and office, review=ok and office and mupdf)
+    ready = dict(docx=ok, pdf=ok and office, review=ok and office and mupdf, word_page_cache=ok and word)
     code = 0 if ok else 1
     if as_json:
         print(json.dumps(dict(command="doctor", status="ok" if ok else "error", exit_code=code,
@@ -508,7 +561,7 @@ def page_numbers(value):
 
 def main():
     ap = argparse.ArgumentParser(prog="mdreport", description="Markdown → Word 报告导出")
-    ap.add_argument("--version", action="version", version="%(prog)s 2.1.0")
+    ap.add_argument("--version", action="version", version="%(prog)s 2.2.0")
     ap.add_argument("command", choices=["build", "check", "pdf", "styles", "doctor", "profiles", "import-template"])
     ap.add_argument("target", nargs="?", help="build/check 传 md；pdf 传 docx；styles 可传模板")
     ap.add_argument("-o", "--output", help="输出 docx 路径")
@@ -520,10 +573,18 @@ def main():
     ap.add_argument("--pdf", action="store_true", help="同时交付 PDF")
     ap.add_argument("--toc", action="store_true", help="生成可跳转目录，默认显示三级章节")
     ap.add_argument("--toc-depth", type=int, choices=range(1, 7), help="指定目录层级，自动启用目录")
+    ap.add_argument("--page-cache", choices=("auto", "word", "libreoffice", "off"),
+                    help="目录及页码域缓存，默认优先 Word，失败时按 LibreOffice 分页")
+    ap.add_argument("--check-captions", action="store_true", help="检查相邻重复题注、重号、乱序和缺号")
+    ap.add_argument("--check-placeholders", action="store_true", help="统计待填项及附图占位")
+    ap.add_argument("--preflight", action="store_true", help="交付前同时检查题注和占位")
     ap.add_argument("--bibliography", type=Path, action="append", default=[],
                     help="相对 Markdown 的本地文献库，可重复传入")
     ap.add_argument("--csl", type=Path, help="相对 Markdown 的本地 CSL 样式")
     ap.add_argument("--review", action="store_true", help="生成带页码的 PNG 总览和疑似问题页高清图")
+    ap.add_argument("--review-against", type=Path, help="与上次构建的 build.json 比较，自动启用预览")
+    ap.add_argument("--reviewed-pages", type=lambda s: "all" if s == "all" else page_numbers(s),
+                    default=set(), metavar="1,3|all", help="确认基准中已实际查看的页面，只有相同页才复用")
     ap.add_argument("--review-pages", type=page_numbers, default=set(), metavar="1,3",
                     help="额外保留指定页的高清图，自动启用 --review")
     ap.add_argument("--rebuild-ref", action="store_true", help="强制重建参考文档")
@@ -531,6 +592,18 @@ def main():
     output.add_argument("--agent", action="store_true", help="精简构建结果与诊断")
     output.add_argument("--json", action="store_true", help="标准输出只返回一个 JSON 对象")
     a = ap.parse_args()
+    options = dict(check_captions=a.check_captions or a.preflight,
+                   check_placeholders=a.check_placeholders or a.preflight)
+    if a.command not in ("build", "check") and any(options.values()):
+        ap.error("--preflight 及题注、占位检查仅用于 build 或 check")
+    if a.command != "build" and a.page_cache:
+        ap.error("--page-cache 仅用于 build")
+    options["page_cache"] = a.page_cache or "auto"
+    if a.reviewed_pages and not a.review_against:
+        ap.error("--reviewed-pages 需要 --review-against 指定上次构建日志")
+    if a.review_against:
+        a.review = True
+        options.update(review_against=a.review_against, reviewed_pages=a.reviewed_pages)
     if a.command != "build" and (a.review or a.review_pages or a.pdf or a.output or a.rebuild_ref or a.toc or a.toc_depth):
         ap.error("--toc、--toc-depth、--review、--review-pages、--pdf、-o 和 --rebuild-ref 仅用于 build")
     if a.command not in ("build", "check") and (a.bibliography or a.csl):
@@ -572,7 +645,15 @@ def main():
         return cmd_pdf(target, mode)
     if a.command == "check":
         result = Result("check")
+        result.layout.update(options)
         try:
+            if target.suffix.lower() == ".docx":
+                with zipfile.ZipFile(target) as z:
+                    links, fields, missing = word_fields.references(ET.fromstring(z.read("word/document.xml")))
+                result.features = dict(internal_links=len(links), fields=len(fields))
+                for name in missing:
+                    result.issue("E105", f"Word 域或内部链接指向已失效书签 {name}。", identifier=name)
+                return result.finish(int(bool(missing)), mode)
             prof = load_profile(a.profile)
             publishing.options(target.resolve(), result, a.bibliography, a.csl)
             if check_source(target.resolve(), prof, result) and result.trace["publishing"]["pandoc_args"]:
@@ -587,7 +668,8 @@ def main():
         out = out.with_suffix(".docx")
     return cmd_build(target, out, profile_path=a.profile, do_pdf=a.pdf, rebuild=a.rebuild_ref,
                      review=a.review or bool(a.review_pages), pages=a.review_pages, mode=mode,
-                     toc_depth=a.toc_depth or (3 if a.toc else None), bibliography=a.bibliography, csl=a.csl)
+                     toc_depth=a.toc_depth or (3 if a.toc else None), bibliography=a.bibliography, csl=a.csl,
+                     options=options)
 
 
 if __name__ == "__main__":
