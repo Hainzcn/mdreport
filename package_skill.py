@@ -1,0 +1,51 @@
+"""Build the standalone skill from the repository's single implementation."""
+from pathlib import Path
+from shutil import copyfile
+from zipfile import ZipFile, ZIP_DEFLATED
+import re
+import yaml
+
+ROOT = Path(__file__).resolve().parent
+
+
+def package():
+    target = ROOT / "dist/mdreport"
+    files = {}
+    source = ROOT / "skill/mdreport"
+    for item in [source / "SKILL.md", source / "agents/openai.yaml", *source.glob("references/*.md")]:
+        files[item.relative_to(source)] = item
+    for script in ("mdreport.py", "docxpost.py", "build_reference.py"):
+        files[Path("scripts") / script] = ROOT / script
+    for name, src in files.items():
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
+        copyfile(src, target / name)
+
+    profile = yaml.safe_load((ROOT / "profile.yaml").read_text(encoding="utf-8"))
+    template = ROOT / profile["reference"]["file"]
+    profile["reference"] = {"file": "../templates/reference.docx"}
+    config = target / "assets/profiles/default.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(yaml.safe_dump(profile, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    ref = target / "assets/templates/reference.docx"
+    ref.parent.mkdir(parents=True, exist_ok=True)
+    with ZipFile(template) as src, ZipFile(ref, "w", ZIP_DEFLATED) as dst:
+        for name in src.namelist():
+            data = src.read(name)
+            if name == "docProps/core.xml":
+                data = b'<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"/>'
+            # The original extractor removed customXml but retained its references.
+            if not any(k.startswith("customXml/") for k in src.namelist()):
+                if name == "word/_rels/document.xml.rels":
+                    data = re.sub(rb'<Relationship\b[^>]*Target="\.\./customXml/[^"]*"[^>]*/>', b"", data)
+                if name == "[Content_Types].xml":
+                    data = re.sub(rb'<Override\b[^>]*PartName="/customXml/[^"]*"[^>]*/>', b"", data)
+            dst.writestr(name, data)
+
+    with ZipFile(target.with_suffix(".zip"), "w", ZIP_DEFLATED) as archive:
+        for path in [*(target / name for name in files), config, ref]:
+            archive.write(path, path.relative_to(target.parent))
+    print(target)
+
+
+if __name__ == "__main__":
+    package()
