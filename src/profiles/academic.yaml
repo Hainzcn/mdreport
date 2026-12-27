@@ -1,0 +1,8 @@
+# 学术报告。12 磅宋体正文、1.5 倍行距、四边各 2.54 cm。
+extends: default
+reference:
+  file: ../templates/academic.docx
+code:
+  highlight: false
+  background: "F7F7F7"
+  size_pt: 10

@@ -1,0 +1,148 @@
+"""Match rendered PDF geometry against DOCX headings, captions and page margins."""
+import re
+import unicodedata
+
+import pymupdf
+
+
+def _key(text):
+    return "".join(unicodedata.normalize("NFKC", text).split()).replace("\u200b", "")
+
+
+def _body(page, layout):
+    width, height = page.rect.width, page.rect.height
+    sizes = layout.get("page_sizes", [layout.get("page_size", (width, height))])
+    if "margins" in layout and any(abs(w - width) < 2 and abs(h - height) < 2 for w, h in sizes):
+        left, top, right, bottom = layout["margins"]
+        return pymupdf.Rect(left, top, width - right, height - bottom)
+    return pymupdf.Rect(0, 0.075 * height, width, 0.925 * height)
+
+
+def _ink_warning(page, body, count):
+    """Raster evidence also covers charts, scanned pages and outlined text."""
+    scale = 300 / max(page.rect.width, page.rect.height)
+    gray = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY)
+    pixels = gray.samples
+    for y in range(min(gray.height, int(body.y1 * scale)) - 1, int(body.y0 * scale), -1):
+        if min(pixels[y * gray.stride:(y + 1) * gray.stride]) < 185:
+            if count > 1 and page.number == count - 1 and y < gray.height * 0.30:
+                return "W301", "末页内容集中在顶部，请核对分页和代码块是否跨页。"
+            return None
+    return "W303", "正文区域疑似空白，请检查分页符或图片是否缺失。"
+
+
+def _overflow(box, limit, tolerance, hanging=0):
+    distances = (limit.x0 - box.x0, limit.y0 - box.y0, box.x1 - limit.x1, box.y1 - limit.y1)
+    for side, value in zip("左上右下", distances):
+        if value > tolerance + (hanging if side == "右" else 0):
+            return side, round(value, 1)
+    return None
+
+
+def _scan(page, body):
+    lines, pictures, excess = [], [], {}
+    paper = page.rect
+
+    def measure(box, kind, hanging=0):
+        # Physical clipping always matters. Give glyph metrics and hanging
+        # punctuation some room at the text-area edge, never at the paper edge.
+        hit = _overflow(box, paper, 0.5)
+        region = "纸面"
+        in_body = box.y1 > body.y0 and box.y0 < body.y1
+        if not hit and in_body:
+            region = "版心"
+            hit = _overflow(box, body, 4 if kind == "文字" else 2, hanging)
+        if hit:
+            side, amount = hit
+            key = (region == "纸面", amount)
+            excess[key] = dict(kind=kind, region=region, edge=side, excess_pt=amount,
+                               bbox_pt=[round(v, 1) for v in box])
+        return in_body
+
+    # Without an infinite clip MuPDF drops glyphs that cross the media box.
+    flags = pymupdf.TEXTFLAGS_DICT & ~(pymupdf.TEXT_MEDIABOX_CLIP | pymupdf.TEXT_PRESERVE_IMAGES)
+    blocks = page.get_text("dict", flags=flags, clip=pymupdf.INFINITE_RECT())["blocks"]
+    for block in blocks:
+        for line in block.get("lines", []):
+            spans = line["spans"]
+            text = "".join(s["text"] for s in spans).strip()
+            if not text:
+                continue
+            box = pymupdf.Rect(line["bbox"]) * page.rotation_matrix
+            hanging = spans[-1]["size"] if text[-1] in "。，、！？：；”）》.,;!?" else 0
+            if measure(box, "文字", hanging):
+                lines.append((box, text))
+    lines.sort(key=lambda pair: (pair[0].y0, pair[0].x0))
+    for image in page.get_image_info():
+        box = pymupdf.Rect(image["bbox"]) * page.rotation_matrix
+        if measure(box, "图片") and min(box.width, box.height) >= 8:
+            pictures.append(box)
+    for drawing in page.get_drawings():
+        box = drawing["rect"] * page.rotation_matrix
+        if box == paper or max(box.width, box.height) < 12:
+            continue
+        if measure(box, "图形或表格", 0) and min(box.width, box.height) >= 25:
+            pictures.append(box)
+    return lines, pictures, excess[max(excess)] if excess else None
+
+
+def _match(lines, labels, *, at_end=False):
+    """Match up to four entire wrapped lines at a page boundary."""
+    for k in range(1, min(4, len(lines)) + 1):
+        group = lines[-k:] if at_end else lines[:k]
+        key = _key("".join(text for _, text in group))
+        if key in labels:
+            return labels[key]
+    return None
+
+
+def inspect_pages(doc, layout):
+    """Return independent findings; a split pair refers to both affected pages."""
+    def labels(key):
+        return {_key(name): name for name in layout.get(key, []) if _key(name)}
+
+    headings = labels("headings")
+    captions = labels("captions")
+    tables = labels("table_captions")
+    outline = {}
+    for _, title, number in doc.get_toc():
+        outline.setdefault(number, {})[_key(title)] = title
+    issues = []
+    previous_images = []
+    previous_lines = []
+    for page in doc:
+        n = page.number + 1
+        body = _body(page, layout)
+        lines, pictures, excess = _scan(page, body)
+        warning = _ink_warning(page, body, len(doc))
+        if warning:
+            issues.append(dict(page=n, code=warning[0], message=warning[1]))
+        if excess:
+            msg = "{kind}超出{region}{edge}侧约 {excess_pt} pt，请核对边距、列宽或长行。".format(**excess)
+            issues.append(dict(page=n, code="W307", message=msg, **excess))
+        if lines:
+            last = lines[-1][0]
+            # A chart/figure underneath also counts as following content.
+            if not any(b.y1 > last.y1 + 4 and b.y0 >= last.y0 for b in pictures):
+                titles = {**headings, **outline.get(n, {})}
+                for tag, tag_names, code in (("标题", titles, "W306"), ("表题", tables, "W308")):
+                    title = _match(lines, tag_names, at_end=True)
+                    if title:
+                        msg = f"{tag}“{title[:45]}”后本页未见内容，请检查与下段的分页。"
+                        issues.append(dict(page=n, code=code, message=msg, label=title))
+            if previous_images:
+                first = lines[0][0]
+                caption = _match(lines[:4], captions)
+                split = _match(previous_lines[-1:] + lines[:3], captions) if previous_lines else None
+                if split and _key(split) == _key(previous_lines[-1][1]):
+                    split = None
+                if not caption and "captions" not in layout and re.match(
+                        r"^(?:图|Fig(?:ure)?\.?)\s*\d+", lines[0][1], re.I):
+                    caption = lines[0][1]
+                above = any(b.y1 <= first.y0 + 5 for b in pictures)
+                if (caption and not above) or split:
+                    name = split or caption
+                    msg = f"图题“{name[:45]}”与第 {n-1} 页的插图疑似分离，请对照两页。"
+                    issues.append(dict(page=n, related_page=n-1, code="W305", message=msg, label=name))
+        previous_images, previous_lines = pictures, lines
+    return issues

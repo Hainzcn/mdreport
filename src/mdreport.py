@@ -1,26 +1,33 @@
 """Markdown 报告导出。运行 python mdreport.py --help 查看命令。"""
 import argparse
+import json
+import math
 import os
+import platform
 import posixpath
-from tempfile import TemporaryDirectory
-from urllib.parse import unquote
-from xml.etree import ElementTree as ET
 import re
 import shutil
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import unquote
+from xml.parsers.expat import ExpatError
+from xml.etree import ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_PROFILE = HERE / "profile.yaml"
-if HERE.name == "scripts" and not DEFAULT_PROFILE.is_file():
-    DEFAULT_PROFILE = HERE.parent / "assets/profiles/default.yaml"
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 
 import docxpost  # noqa: E402
+import profiles  # noqa: E402
+import publishing  # noqa: E402
+from rendering import find_soffice, render, tool_version  # noqa: E402
+from reporting import BuildError, Result  # noqa: E402
+
+DEFAULT_PROFILE = profiles.DEFAULT
 
 try:
     import yaml
@@ -33,21 +40,60 @@ except ImportError:  # pragma: no cover
 # --------------------------------------------------------------------------- #
 def load_profile(path: Path) -> dict:
     if yaml is None:
-        sys.exit("缺少 pyyaml：pip install pyyaml")
-    with open(path, encoding="utf-8") as f:
-        try:
-            raw = yaml.safe_load(f) or {}
-        except yaml.YAMLError as exc:
-            sys.exit(f"E201 请修正 YAML 配置 {path}：{exc}")
+        raise BuildError("E200", "缺少 PyYAML，请运行 python -m pip install PyYAML")
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        raise BuildError("E201", f"请检查 YAML 配置 {path}。{exc}") from exc
+    if isinstance(raw, dict) and "extends" in raw:
+        if raw.pop("extends") != "default" or path.resolve() == DEFAULT_PROFILE.resolve():
+            raise BuildError("E201", "项目配置可使用 extends: default 继承默认配置。")
+        base = load_profile(DEFAULT_PROFILE)["raw"]
+        for key, value in raw.items():
+            if isinstance(value, dict) and isinstance(base.get(key), dict) and key != "reference":
+                base[key].update(value)
+            else:
+                base[key] = value
+        raw = base
+        if isinstance(raw.get("reference"), dict) and isinstance(raw["reference"].get("file"), Path):
+            raw["reference"]["file"] = str(raw["reference"]["file"])
     if not isinstance(raw, dict) or not isinstance(raw.get("reference"), dict) or not raw["reference"].get("file"):
-        sys.exit(f"E201 请在 {path} 指定 reference.file")
+        raise BuildError("E201", f"请在 {path} 指定 reference.file")
 
     for key in ("file", "source"):
         if raw["reference"].get(key):
+            if not isinstance(raw["reference"][key], str):
+                raise BuildError("E201", f"请在 {path} 将 reference.{key} 设为文件路径")
             raw["reference"][key] = path.resolve().parent / raw["reference"][key]
+    for key in ("styles", "checks", "table", "figure", "code", "review", "pandoc"):
+        if key in raw and not isinstance(raw[key], dict):
+            raise BuildError("E201", f"请在 {path} 将 {key} 设为键值映射")
+    extra = raw.get("pandoc", {}).get("extra_args", [])
+    if not isinstance(extra, list) or not all(isinstance(arg, str) for arg in extra):
+        raise BuildError("E201", "请将 pandoc.extra_args 设为字符串列表")
     st = raw.get("styles", {})
+    for role in profiles.ROLES:
+        if role in st and (not isinstance(st[role], str) or not st[role].strip()):
+            raise BuildError("E201", f"styles.{role} 请填写 Word 样式名。")
     tb = raw.get("table", {})
     fg = raw.get("figure", {})
+    code = raw.get("code", {})
+    if raw.get("review", {}).get("page_number_corner", "left") not in ("left", "right"):
+        raise BuildError("E201", "review.page_number_corner 请填写 left 或 right")
+    for name in ("font", "east_asia_font"):
+        if name in code and not isinstance(code[name], str):
+            raise BuildError("E201", f"请将 code.{name} 设为字体名称")
+    if "background" in code and not re.fullmatch(r"[0-9a-fA-F]{6}", str(code["background"])):
+        raise BuildError("E201", '请将 code.background 设为六位色值，如 "F2F4F7"')
+    size = code.get("size_pt", 9)
+    if type(size) not in (int, float) or not 1 <= size <= 1638 or size * 2 != int(size * 2):
+        raise BuildError("E201", "code.size_pt 应为以半磅为单位的正字号，如 9 或 9.5")
+    limit = code.get("keep_together_max_lines", 6)
+    if type(limit) is not int or limit < 0 or not isinstance(code.get("highlight", True), bool):
+        raise BuildError("E201", "code.keep_together_max_lines 须为非负整数，highlight 须为 true 或 false")
+    max_width = fg.get("max_width_cm", 15.5)
+    if type(max_width) not in (int, float) or not math.isfinite(max_width) or max_width <= 0:
+        raise BuildError("E201", "figure.max_width_cm 须为正数")
     ck = raw.get("checks", {})
 
     cfg = {
@@ -57,6 +103,9 @@ def load_profile(path: Path) -> dict:
         "table_caption_style": st.get("table_caption", "Table Caption"),
         "figure_caption_style": st.get("figure_caption", "Image Caption"),
         "code_style": st.get("code", "Source Code"),
+        "heading_styles": {i: st[f"heading{i}"] for i in range(1, 7) if f"heading{i}" in st},
+        "table_style": st.get("table", "Table"),
+        "code": code,
         "shift_headings": st.get("shift_headings", True),
         "title_from_first_h1": st.get("title_from_first_h1", True),
         "table_caption_pattern": ck.get("table_caption_pattern", r"^表\s*\d+"),
@@ -68,52 +117,62 @@ def load_profile(path: Path) -> dict:
     }
     cfg.update(ck)
     cfg.update(tb)
+    for key in ("table_caption_pattern", "info_line_pattern"):
+        try:
+            re.compile(cfg[key])
+        except (re.error, TypeError) as exc:
+            raise BuildError("E201", f"请修正 {path} 中的正则表达式 {key}。{exc}") from exc
     return {"raw": raw, "cfg": cfg}
 
 
-def ensure_reference(raw: dict, force=False) -> Path:
+def ensure_reference(raw: dict, force=False, *, inspect_only=False) -> Path:
     ref = raw["reference"]["file"]
     if ref.is_file() and not force:
         return ref
     src = raw["reference"].get("source")
     if not src:
-        sys.exit(f"E201 请恢复参考文档 {ref}，或在自定义配置中指定 reference.source")
+        raise BuildError("E201", f"请恢复参考文档 {ref}，或在自定义配置中指定 reference.source")
     if src.resolve() == ref.resolve():
-        sys.exit("E201 样板和参考文档必须使用不同路径")
-    if not src.exists():
-        sys.exit(f"样板文档不存在：{src}")
-    print(f"[ref] 从 {src.name} 抽取样式 → {ref.name}")
+        raise BuildError("E201", "样板和参考文档必须使用不同路径")
+    if not src.is_file():
+        raise BuildError("E201", f"请检查样板文档路径：{src}")
+    if inspect_only:
+        return src
     import build_reference
-    info = build_reference.build(src, ref)
-    print(f"[ref] {info['size_kb']} KB，{info['parts']} 个部件，"
-          f"剔除图片 {info['removed_media']} 张")
+    build_reference.build(src, ref, fallback=load_profile(DEFAULT_PROFILE)["raw"]["reference"]["file"])
     return ref
 
 
 # --------------------------------------------------------------------------- #
 # pandoc
 # --------------------------------------------------------------------------- #
-def run_pandoc(md: Path, out: Path, ref: Path, raw: dict):
+def run_pandoc(md: Path, out: Path, ref: Path, raw: dict, result: Result):
     p = raw.get("pandoc", {})
     cmd = [
         "pandoc", str(md),
         "-f", p.get("from", "markdown+pipe_tables+tex_math_dollars+implicit_figures"),
-        "-t", "docx",
-        "--reference-doc", str(ref),
+        "-t", "docx" if out else "json",
         "--wrap", p.get("wrap", "none"),
         "--resource-path", str(md.parent),
-        "-o", str(out),
-    ] + list(p.get("extra_args", []))
+    ]
+    if out:
+        cmd.extend(["--reference-doc", str(ref), "-o", str(out)])
+    cmd.extend(p.get("extra_args", []))
+    cmd.extend(result.trace["publishing"]["pandoc_args"])
+    if raw.get("code", {}).get("highlight") is False:
+        cmd.append("--syntax-highlighting=none")
     if not shutil.which("pandoc"):
-        sys.exit("E202 请安装 Pandoc 并加入 PATH，用 pandoc --version 验证")
+        raise BuildError("E202", "请安装 Pandoc 并加入 PATH，用 pandoc --version 验证")
     r = subprocess.run(cmd, capture_output=True)
     messages = r.stderr.decode("utf-8", "replace").strip()
+    result.trace["pandoc"] = dict(returncode=r.returncode, stderr=messages)
+    publishing.conversion_errors(messages, r.returncode, result.layout)
     if messages and not r.returncode:
         if re.search("Could not fetch resource|Could not convert TeX math|Could not determine image size.*corrupt", messages, re.I):
-            sys.exit("E203 请检查图片格式、路径或公式语法：" + messages)
-        print("W203 " + messages)
+            raise BuildError("E203", "请检查图片格式、路径或公式语法：" + messages)
+        result.issue("W203", "请核对 Pandoc 提示：" + messages)
     if r.returncode != 0:
-        sys.exit("E203 Pandoc 转换失败，请检查输入、模板和参数：\n" + messages)
+        raise BuildError("E203", "Pandoc 转换失败，请检查输入、模板和参数：\n" + messages)
 
 
 # --------------------------------------------------------------------------- #
@@ -143,7 +202,7 @@ def parse_md(md: Path, cfg: dict):
         if (line.lstrip().startswith("|") and i < len(lines)
                 and re.fullmatch(r"\s*\|(?:\s*:?-+:?\s*\|)+\s*", lines[i])):
             tables.append(i)
-        t = line.strip()
+        t = re.sub(r"^\[(.+)\]\{#[^}]+\}$", r"\1", line.strip())
         if (caption.match(t) and len(t) <= 60 and "。" not in t
                 and not re.match(r"^表\s*\d+\s*[与和是]", t)):
             captions.append((i, t))
@@ -155,38 +214,37 @@ def parse_md(md: Path, cfg: dict):
                 images=images, fence=fence_line if fence else None, math=math_start)
 
 
-def cmd_check(md: Path, prof: dict) -> int:
+def check_source(md: Path, prof: dict, result: Result):
     info = parse_md(md, prof["cfg"])
     lines = info["lines"]
-    problems, warns = [], []
+    publishing.pandoc_args(lines, result)
     prev = 0
     for ln, lv, txt in info["headings"]:
         if txt and lv > prev + 1 and prev > 0 and not prof["cfg"].get("allow_heading_jump"):
-            problems.append(f"第 {ln} 行 标题跳级：{prev} → {lv}（{txt[:24]}）")
+            result.issue("E101", f"标题跳级 {prev} → {lv}，请补齐层级或调整标题（{txt[:24]}）", line=ln)
         prev = lv
 
-    # 2) 图片路径
+    # 图片路径
     for ln, p in info["images"]:
         target = (md.parent / p).resolve()
         if not target.is_file():
-            problems.append(f"第 {ln} 行 图片缺失，请检查相对路径：{target}")
+            result.issue("E101", f"图片缺失，请检查相对路径：{target}", line=ln)
         elif target.stat().st_size < 1024:
-            warns.append(f"第 {ln} 行 图片过小（{target.stat().st_size} B）：{p}")
+            result.issue("W101", f"图片较小（{target.stat().st_size} B），请检查清晰度：{p}", line=ln)
 
-    # 3) 表题与表格一一对应，且在表格上方
+    # 表题与表格一一对应，且在表格上方
     caps = info["captions"]
     ts = info["table_starts"]
     require = prof["cfg"].get("require_caption_above_table", True)
     if require and len(caps) != len(ts):
-        warns.append(f"表题 {len(caps)} 个，表格 {len(ts)} 个，数量不一致"
-                     "（有的表格可能是无编号的清单表，属正常）")
+        result.issue("W101", f"表题 {len(caps)} 个，表格 {len(ts)} 个，请核对编号。清单表可不编号。")
     cap_lines = [c[0] for c in caps]
     for t in ts:
         above = [c for c in cap_lines if 0 < t - c <= 3]
         if require and not above:
-            warns.append(f"第 {t} 行 表格上方 3 行内没有表题")
+            result.issue("W101", "表格上方 3 行内没有表题，需要编号时请补写。", line=t)
 
-    # 4) 表格列数一致性
+    # 表格列数一致性
     for t in ts:
         head = lines[t - 1]
         n = len(re.split(r"(?<!\\)\|", head.strip().strip("|")))
@@ -194,33 +252,39 @@ def cmd_check(md: Path, prof: dict) -> int:
         while j < len(lines) and lines[j].lstrip().startswith("|"):
             c = len(re.split(r"(?<!\\)\|", lines[j].strip().strip("|")))
             if c != n:
-                problems.append(f"第 {j+1} 行 表格列数 {c} ≠ 表头 {n}")
+                result.issue("E101", f"表格列数 {c} ≠ 表头 {n}，请核对分隔符。", line=j+1)
             j += 1
 
     if info["fence"]:
-        problems.append(f"第 {info['fence']} 行 代码围栏未闭合，请补齐结束围栏")
+        result.issue("E101", "代码围栏未闭合，请补齐结束围栏。", line=info["fence"])
     if info["math"]:
-        warns.append(f"第 {info['math']} 行 请检查独立公式的 $$ 是否成对")
+        result.issue("W101", "请检查独立公式的 $$ 是否成对。", line=info["math"])
     words = len(re.findall(r"[\u4e00-\u9fff]", "".join(lines)))
-    print(f"文件：{md.name}　汉字 {words} 字　标题 {len(info['headings'])} 个　"
-          f"表格 {len(ts)} 个　图片 {len(info['images'])} 张　表题 {len(caps)} 个")
-    for w in warns:
-        print("W101 " + w)
-    for p in problems:
-        print("E101 " + p)
-    return 1 if problems else 0
+    result.source = dict(path=str(md), characters=words, headings=len(info["headings"]),
+                         tables=len(ts), images=len(info["images"]), captions=len(caps))
+    return not any(d["severity"] == "error" for d in result.diagnostics)
 
 
 # --------------------------------------------------------------------------- #
 # 主流程
 # --------------------------------------------------------------------------- #
-def validate_docx(path: Path):
+def validate_docx(path: Path, *, final=False):
     with zipfile.ZipFile(path) as z:
         for name in z.namelist():
             if name.endswith((".xml", ".rels")):
                 ET.fromstring(z.read(name))
         doc = ET.fromstring(z.read("word/document.xml"))
-        z.read("word/styles.xml")
+        styles = ET.fromstring(z.read("word/styles.xml"))
+        if final:
+            w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+            for tag, kind in (("pStyle", "paragraph"), ("tblStyle", "table"), ("rStyle", "character")):
+                known = {s.get(w + "styleId") for s in styles.iter(w + "style") if s.get(w + "type") == kind}
+                missing = {s.get(w + "val", "") for s in doc.iter(w + tag)} - known
+                if missing:
+                    raise BuildError("E301", "请重新导入样板或补齐所用的 Word 样式。" + ", ".join(sorted(missing)))
+            for size in doc.iter("{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}extent"):
+                if any(int(size.get(dim, "0")) <= 0 for dim in ("cx", "cy")):
+                    raise BuildError("E301", "图片尺寸无效，请核对图片宽高。")
         rels = ET.fromstring(z.read("word/_rels/document.xml.rels"))
         images = set()
         for rel in rels:
@@ -236,143 +300,283 @@ def validate_docx(path: Path):
         return tuple(len(doc.findall(".//{*}" + tag)) for tag in ("oMath", "drawing", "tbl"))
 
 
-def cmd_build(md: Path, out: Path, prof: dict, do_pdf=False) -> int:
-    md, out = md.resolve(), out.absolute()
+def publish_docx(tmp: Path, out: Path, result: Result):
+    try:
+        os.replace(tmp, out)
+        return out
+    except PermissionError:
+        if not out.is_file():
+            raise
+        for n in range(1, 101):
+            alt = out.with_name(out.stem + "_导出" + (str(n) if n > 1 else "") + ".docx")
+            try:
+                with alt.open("xb") as dst, tmp.open("rb") as src:
+                    shutil.copyfileobj(src, dst)
+            except FileExistsError:
+                continue
+            result.issue("W302", "目标占用或只读，请使用本次另存的 DOCX 路径。")
+            return alt
+        raise
+
+
+def build_docx(md, out, prof, result, rebuild):
     if md.suffix.lower() == ".docx":
-        sys.exit("请提供 Markdown 源文件，转换已有 DOCX 请用 pdf 命令")
-    if cmd_check(md, prof):
-        return 1
-    ref = ensure_reference(prof["raw"])
-    source = prof["raw"]["reference"].get("source")
-    if out.resolve() in (ref.resolve(), md) or (source and out.resolve() == source.resolve()):
-        sys.exit("请用 -o 指定不同于模板或源文件的输出路径")
+        raise BuildError("E101", "请提供 Markdown 源文件，转换已有 DOCX 请用 pdf 命令")
+    if not check_source(md, prof, result):
+        return
+    raw = prof["raw"]
+    result.layout["page_number_corner"] = raw.get("review", {}).get("page_number_corner", "left")
+    for original in (md, raw["reference"]["file"], raw["reference"].get("source")):
+        if original and out.resolve() == original.resolve():
+            raise BuildError("E300", "请用 -o 指定不同于模板或源文件的输出路径")
+    ref = ensure_reference(raw, force=rebuild)
+    result.trace["reference"] = str(ref.resolve())
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent, prefix=".mdreport-") as work:
         tmp = Path(work) / "report.docx"
-        run_pandoc(md, tmp, ref, prof["raw"])
+        run_pandoc(md, tmp, ref, raw, result)
         before = validate_docx(tmp)
-        docxpost.process(tmp, tmp, prof["cfg"], verbose=False)
-        counts = validate_docx(tmp)
+        result.trace["postprocess"] = docxpost.process(tmp, tmp, prof["cfg"], verbose=False,
+                                                      layout=result.layout)
+        counts = validate_docx(tmp, final=True)
         if counts != before:
-            sys.exit("E301 后处理改变了公式、图片或表格数量，请检查模板与源文档")
-        try:
-            os.replace(tmp, out)
-        except PermissionError:
-            if not out.is_file():
-                raise
-            for n in range(1, 101):
-                alt = out.with_name(out.stem + "_导出" + (str(n) if n > 1 else "") + ".docx")
-                try:
-                    with alt.open("xb") as dst, tmp.open("rb") as src:
-                        shutil.copyfileobj(src, dst)
-                except FileExistsError:
-                    continue
-                out = alt
-                print("W302 目标占用或只读，已另存")
-                break
-            else:
-                raise
-    print("DOCX 结构检查通过，数学对象 %d，绘图 %d，表格 %d" % counts)
-    print(f"DOCX: {out}", flush=True)
-    print("未执行页面视觉复核。")
-    if do_pdf:
-        return cmd_pdf(out)
-    return 0
+            raise BuildError("E301", "后处理改变了公式、图片或表格数量，请检查模板与源文档")
+        result.counts = dict(zip(("equations", "figures", "tables"), counts))
+        if result.trace["publishing"]["pandoc_args"] or result.layout.get("toc_depth"):
+            with zipfile.ZipFile(tmp) as z:
+                doc = ET.fromstring(z.read("word/document.xml"))
+            w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+            names = {b.get(w + "name") for b in doc.iter(w + "bookmarkStart")}
+            links = [h.get(w + "anchor") for h in doc.iter(w + "hyperlink") if h.get(w + "anchor")]
+            if not set(links) <= names:
+                raise BuildError("E105", "生成的文档有未解析的内部链接，请核对标识及对应的 Word 书签。")
+            stats = result.trace["postprocess"]
+            result.features = dict(toc_entries=stats["toc_entries"], internal_links=len(links),
+                                   bibliography_entries=stats["bibliography_entries"], sections=stats["sections"])
+        result.docx = publish_docx(tmp, out, result)
 
 
-def find_soffice():
-    candidates = [shutil.which("soffice"), r"C:\Program Files\LibreOffice\program\soffice.exe",
-                  r"C:\Program Files (x86)\LibreOffice\program\soffice.exe"]
-    return next((c for c in candidates if c and Path(c).is_file()), None)
+FILE_ERRORS = (OSError, ValueError, KeyError, TypeError, ET.ParseError, ExpatError, zipfile.BadZipFile, re.error)
 
 
-def cmd_pdf(docx: Path) -> int:
+def cmd_build(md: Path, out: Path, prof=None, do_pdf=False, *, profile_path=DEFAULT_PROFILE,
+              review=False, pages=(), mode="text", rebuild=False, bibliography=(), csl=None,
+              toc_depth=None) -> int:
+    result = Result("build", review)
+    md, out = md.resolve(), out.absolute()
+    result.trace.update(input=str(md), requested_output=str(out), pdf_requested=do_pdf,
+                        review_requested=review, requested_pages=sorted(pages))
+    try:
+        publishing.options(md, result, bibliography, csl, toc_depth)
+        if prof is None:
+            result.trace["profile"] = str(profile_path.resolve())
+            prof = load_profile(profile_path)
+        build_docx(md, out, prof, result, rebuild)
+    except BuildError as exc:
+        result.issue(exc.code, str(exc))
+    except FILE_ERRORS as exc:
+        result.issue("E300", f"请检查文件路径、权限、配置和 DOCX 完整性。{exc}")
+    if out.parent.is_dir():
+        result.start_log(result.docx or out)
+    if not result.docx:
+        return result.finish(1, mode)
+    if review and not result.log:
+        result.review["status"] = "failed"
+    code = 0
+    if do_pdf or (review and result.log):
+        code = render(result, find_soffice(), do_pdf, set(pages))
+    return result.finish(code, mode)
+
+
+def cmd_pdf(docx: Path, mode="text") -> int:
+    result = Result("pdf")
     docx = docx.resolve()
     if not docx.is_file() or docx.suffix.lower() != ".docx":
-        sys.exit(f"请指定已有 DOCX 文件：{docx}")
-    soffice = find_soffice()
-    try:
-        if not soffice:
-            raise RuntimeError("请安装 LibreOffice 或将 soffice 加入 PATH")
-        pdf = docx.with_suffix(".pdf")
-        with TemporaryDirectory(dir=docx.parent, prefix=".mdreport-") as work:
-            profile = (Path(work) / "lo").as_uri()
-            result = subprocess.run([soffice, "-env:UserInstallation=" + profile, "--headless",
-                                     "--convert-to", "pdf", "--outdir", work, str(docx)],
-                                    capture_output=True, timeout=600)
-            fresh = Path(work) / pdf.name
-            if result.returncode or not fresh.is_file():
-                raise RuntimeError((result.stderr or result.stdout).decode("utf-8", "replace") or "未生成新 PDF")
-            with fresh.open("rb") as f:
-                if f.read(5) != b"%PDF-":
-                    raise RuntimeError("渲染器未生成有效 PDF")
-            os.replace(fresh, pdf)
-    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
-        print(f"E401 已保留 DOCX，PDF 未导出。请检查 LibreOffice 和输出权限后重试 pdf 命令。{exc}",
-              file=sys.stderr)
-        return 2
-    print(f"PDF: {pdf}")
-    try:
-        import pymupdf
-        with pymupdf.open(pdf) as document:
-            print(f"页数：{document.page_count}")
-    except ImportError:
-        pass
-    except Exception as exc:
-        print(f"W402 无法读取页数：{exc}")
-    return 0
+        result.issue("E300", f"请指定已有 DOCX 文件：{docx}")
+        return result.finish(1, mode)
+    result.docx = docx
+    code = render(result, find_soffice(), True, set())
+    return result.finish(code, mode)
+
+
+STYLES = ["Normal", "Body Text", "First Paragraph", "Compact", "Title",
+          "heading 1", "heading 2", "heading 3", "caption", "Table Caption",
+          "Image Caption", "Captioned Figure", "Source Code", "Table"]
+
+
+def style_book(ref):
+    with zipfile.ZipFile(ref) as z:
+        return docxpost.StyleBook(z.read("word/styles.xml").decode("utf-8"))
 
 
 def cmd_styles(ref: Path):
-    with zipfile.ZipFile(ref) as z:
-        book = docxpost.StyleBook(z.read("word/styles.xml").decode("utf-8"))
-    want = ["Normal", "Body Text", "First Paragraph", "Compact", "Title",
-            "heading 1", "heading 2", "heading 3", "caption", "Table Caption",
-            "Image Caption", "Captioned Figure", "Source Code", "Table"]
+    book = style_book(ref)
     print(f"参考文档：{ref.name}")
-    for n in want:
-        sid = book.sid(n)
-        print(f"  {'✓' if sid else '✗'} {n:20s} {'styleId=' + sid if sid else '（缺少）'}")
+    for name in STYLES:
+        sid = book.sid(name)
+        print(f"  {'✓' if sid else '✗'} {name:20s} {'styleId=' + sid if sid else '（缺少）'}")
     return 0
+
+
+def cmd_doctor(profile_path, as_json=False):
+    """Check installation without generating a reference or rendering a report."""
+    checks = []
+
+    def record(name, required, ok, detail, version=None):
+        checks.append(dict(name=name, required=required, ok=ok, version=version, detail=detail))
+        return ok
+
+    def binary(name, path, required, hint):
+        if not path:
+            return record(name, required, False, hint)
+        try:
+            version = tool_version(path)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            return record(name, required, False, f"{path}。{hint} {exc}")
+        return record(name, required, True, path, version)
+
+    supported = sys.version_info >= (3, 8)
+    record("Python", True, supported, sys.executable if supported else "请使用 Python 3.8 或更新版本",
+           platform.python_version())
+    version = getattr(yaml, "__version__", None)
+    yaml_ok = bool(version and version.split(".")[0].isdigit() and int(version.split(".")[0]) >= 6)
+    record("PyYAML", True, yaml_ok, yaml.__file__ if yaml_ok else "python -m pip install -U PyYAML", version)
+    binary("Pandoc", shutil.which("pandoc"), True, "请安装 Pandoc 并加入 PATH。")
+    try:
+        prof = load_profile(profile_path)
+    except (BuildError, *FILE_ERRORS) as exc:
+        record("profile", True, False, f"{profile_path}。{exc}")
+        record("template", True, False, "请先修复配置，再检查模板。")
+    else:
+        record("profile", True, True, str(profile_path.resolve()))
+        try:
+            ref = ensure_reference(prof["raw"], inspect_only=True)
+            validate_docx(ref)
+            book = style_book(ref)
+            if not book.by_id:
+                raise ValueError("未读取到 Word 样式")
+            note = str(ref.resolve())
+            if ref != prof["raw"]["reference"]["file"]:
+                note += "（样板，构建时将自动抽取参考文档）"
+            missing = [name for name in STYLES if not book.sid(name)]
+            if missing:
+                note += "（请核对缺少的样式：" + ", ".join(missing) + "）"
+            record("template", True, True, note)
+        except (BuildError, *FILE_ERRORS) as exc:
+            record("template", True, False, f"请检查参考文档。{exc}")
+    office = binary("LibreOffice", find_soffice(), False, "PDF 和预览需安装 LibreOffice 或将 soffice 加入 PATH。")
+    try:
+        import page_review
+        mupdf = record("PyMuPDF", False, True, page_review.pymupdf.__file__, page_review.pymupdf.VersionBind)
+    except (ImportError, OSError, RuntimeError, AttributeError) as exc:
+        mupdf = record("PyMuPDF", False, False, f"预览需运行 python -m pip install -U pymupdf。{exc}")
+    ok = all(x["ok"] for x in checks if x["required"])
+    ready = dict(docx=ok, pdf=ok and office, review=ok and office and mupdf)
+    code = 0 if ok else 1
+    if as_json:
+        print(json.dumps(dict(command="doctor", status="ok" if ok else "error", exit_code=code,
+                              ready=ready, checks=checks), ensure_ascii=False))
+    else:
+        for item in checks:
+            level = "必需" if item["required"] else "可选"
+            status = "OK" if item["ok"] else "FAIL"
+            print(f"[{level} {status}] {item['name']} {item['version'] or ''}  {item['detail']}")
+        print(" | ".join(f"{name}: {'可用' if value else '不可用'}" for name, value in ready.items()))
+    return code
+
+
+def page_numbers(value):
+    try:
+        pages = {int(p) for p in value.split(",")}
+        if min(pages) > 0:
+            return pages
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("请用逗号分隔从 1 开始的页码，如 1,3")
 
 
 def main():
     ap = argparse.ArgumentParser(prog="mdreport", description="Markdown → Word 报告导出")
-    ap.add_argument("command", choices=["build", "check", "pdf", "styles"])
-    ap.add_argument("target", nargs="?", help="build/check 传 md；pdf 传 docx；styles 传模板")
+    ap.add_argument("--version", action="version", version="%(prog)s 2.0.0")
+    ap.add_argument("command", choices=["build", "check", "pdf", "styles", "doctor", "profiles", "import-template"])
+    ap.add_argument("target", nargs="?", help="build/check 传 md；pdf 传 docx；styles 可传模板")
     ap.add_argument("-o", "--output", help="输出 docx 路径")
-    ap.add_argument("--profile", default=str(DEFAULT_PROFILE))
-    ap.add_argument("--pdf", action="store_true", help="顺带导出 PDF")
+    ap.add_argument("--profile", default=DEFAULT_PROFILE, help="模板名或配置 YAML 路径")
+    ap.add_argument("--project", type=Path, help="项目模板所在的项目目录，默认为源文件目录或命令工作目录")
+    ap.add_argument("--name", help="导入模板的项目名称")
+    ap.add_argument("--map", dest="mapping", action="append", default=[], metavar="角色=样式名")
+    ap.add_argument("--confirm", action="store_true", help="确认并保存样板的样式映射和参考文档")
+    ap.add_argument("--pdf", action="store_true", help="同时交付 PDF")
+    ap.add_argument("--toc", action="store_true", help="生成可跳转目录，默认显示三级章节")
+    ap.add_argument("--toc-depth", type=int, choices=range(1, 7), help="指定目录层级，自动启用目录")
+    ap.add_argument("--bibliography", type=Path, action="append", default=[],
+                    help="相对 Markdown 的本地文献库，可重复传入")
+    ap.add_argument("--csl", type=Path, help="相对 Markdown 的本地 CSL 样式")
+    ap.add_argument("--review", action="store_true", help="生成带页码的 PNG 总览和疑似问题页高清图")
+    ap.add_argument("--review-pages", type=page_numbers, default=set(), metavar="1,3",
+                    help="额外保留指定页的高清图，自动启用 --review")
     ap.add_argument("--rebuild-ref", action="store_true", help="强制重建参考文档")
+    output = ap.add_mutually_exclusive_group()
+    output.add_argument("--agent", action="store_true", help="精简构建结果与诊断")
+    output.add_argument("--json", action="store_true", help="标准输出只返回一个 JSON 对象")
     a = ap.parse_args()
-
+    if a.command != "build" and (a.review or a.review_pages or a.pdf or a.output or a.rebuild_ref or a.toc or a.toc_depth):
+        ap.error("--toc、--toc-depth、--review、--review-pages、--pdf、-o 和 --rebuild-ref 仅用于 build")
+    if a.command not in ("build", "check") and (a.bibliography or a.csl):
+        ap.error("--bibliography 和 --csl 仅用于 build 或 check")
+    if a.command != "import-template" and (a.name or a.mapping or a.confirm):
+        ap.error("--name、--map 和 --confirm 仅用于 import-template")
+    project = a.project or (Path(a.target).resolve().parent if a.command in ("build", "check")
+                            and a.target else Path.cwd())
+    try:
+        a.profile = profiles.resolve(a.profile, project)
+        if a.command == "profiles":
+            if a.target:
+                ap.error("请用 profiles --project 目录 查看指定项目的模板")
+            return profiles.show(a.command, dict(profiles=profiles.available(project)), a.json)
+        if a.command == "import-template":
+            if not a.target:
+                ap.error("import-template 请指定样板 DOCX")
+            data = profiles.import_sample(Path(a.target), project, a.name, a.mapping, a.confirm,
+                                          load_profile(DEFAULT_PROFILE)["raw"], validate_docx)
+            return profiles.show(a.command, data, a.json)
+        if a.command == "styles":
+            ref = Path(a.target) if a.target else ensure_reference(load_profile(a.profile)["raw"], inspect_only=True)
+            if a.json:
+                return profiles.show(a.command, profiles.inspect_sample(ref), True)
+            return cmd_styles(ref)
+    except (BuildError, *FILE_ERRORS) as exc:
+        result = Result(a.command)
+        result.issue(getattr(exc, "code", "E204"), f"请检查样板、模板名和路径。{exc}")
+        return result.finish(1, "json" if a.json else "text")
+    if a.command == "doctor":
+        if a.target:
+            ap.error("检查指定配置请使用 doctor --profile 配置.yaml")
+        return cmd_doctor(a.profile, a.json)
+    mode = "json" if a.json else "agent" if a.agent else "text"
+    if not a.target:
+        ap.error(f"{a.command} 请给出输入文件路径")
+    target = Path(a.target)
     if a.command == "pdf":
-        if not a.target:
-            sys.exit("请给出 docx 路径")
-        sys.exit(cmd_pdf(Path(a.target)))
-    prof = load_profile(Path(a.profile))
-
-    if a.command == "build":
-        if not a.target:
-            sys.exit("请给出 Markdown 路径")
-        md = Path(a.target)
-        out = Path(a.output) if a.output else md.with_suffix(".docx")
-        if out.suffix.lower() != ".docx":
-            out = out.with_suffix(".docx")
-        if a.rebuild_ref:
-            ensure_reference(prof["raw"], force=True)
-        sys.exit(cmd_build(md, out, prof, a.pdf))
-
+        return cmd_pdf(target, mode)
     if a.command == "check":
-        if not a.target:
-            sys.exit("请给出 Markdown 路径")
-        sys.exit(cmd_check(Path(a.target), prof))
-
-    if a.command == "styles":
-        ref = Path(a.target) if a.target else ensure_reference(prof["raw"])
-        if not ref.exists():
-            sys.exit(f"找不到模板文件：{ref}")
-        sys.exit(cmd_styles(ref))
+        result = Result("check")
+        try:
+            prof = load_profile(a.profile)
+            publishing.options(target.resolve(), result, a.bibliography, a.csl)
+            if check_source(target.resolve(), prof, result) and result.trace["publishing"]["pandoc_args"]:
+                run_pandoc(target.resolve(), None, None, prof["raw"], result)
+        except BuildError as exc:
+            result.issue(exc.code, str(exc))
+        except FILE_ERRORS as exc:
+            result.issue("E300", f"请检查文件路径、权限和配置。{exc}")
+        return result.finish(int(any(d["severity"] == "error" for d in result.diagnostics)), mode)
+    out = Path(a.output) if a.output else target.with_suffix(".docx")
+    if out.suffix.lower() != ".docx":
+        out = out.with_suffix(".docx")
+    return cmd_build(target, out, profile_path=a.profile, do_pdf=a.pdf, rebuild=a.rebuild_ref,
+                     review=a.review or bool(a.review_pages), pages=a.review_pages, mode=mode,
+                     toc_depth=a.toc_depth or (3 if a.toc else None), bibliography=a.bibliography, csl=a.csl)
 
 
 if __name__ == "__main__":
@@ -380,6 +584,8 @@ if __name__ == "__main__":
         if not stream.isatty():
             stream.reconfigure(encoding="utf-8")
     try:
-        main()
-    except (OSError, ValueError, KeyError, ET.ParseError, zipfile.BadZipFile, re.error) as exc:
+        sys.exit(main())
+    except BuildError as exc:
+        sys.exit(f"{exc.code} {exc}")
+    except FILE_ERRORS as exc:
         sys.exit(f"E300 请检查文件路径、权限、配置和 DOCX 完整性：{exc}")

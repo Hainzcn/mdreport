@@ -1,5 +1,6 @@
 """Run with python -m unittest discover -s tests -v."""
 import io
+import json
 import os
 from contextlib import redirect_stderr, redirect_stdout
 import subprocess
@@ -13,6 +14,11 @@ from xml.etree import ElementTree as ET
 
 from src import mdreport
 import package_skill
+
+try:
+    import pymupdf
+except ImportError:
+    pymupdf = None
 
 
 class SkillTest(unittest.TestCase):
@@ -28,6 +34,7 @@ class SkillTest(unittest.TestCase):
             z.extractall(self.project / "技能 安装")
         self.skill = self.project / "技能 安装/mdreport"
         self.entry = self.skill / "scripts/mdreport.py"
+        self.profile = self.skill / "assets/profiles/default.yaml"
         self.md = self.project / "项目 文件/实验 报告.md"
         self.md.parent.mkdir()
         self.docx = self.md.with_suffix(".docx")
@@ -78,7 +85,8 @@ class SkillTest(unittest.TestCase):
         pdf = self.md.with_suffix(".pdf")
         pdf.write_bytes(b"stale")
         self.cli("build", self.md)
-        with redirect_stderr(io.StringIO()), patch.object(mdreport, "find_soffice", return_value=sys.executable), \
+        with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()), \
+                patch.object(mdreport, "find_soffice", return_value=sys.executable), \
                 patch.object(mdreport.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"", b"")):
             self.assertEqual(mdreport.cmd_pdf(self.docx), 2)
         self.assertEqual(pdf.read_bytes(), b"stale")
@@ -91,3 +99,168 @@ class SkillTest(unittest.TestCase):
             result = self.cli("build", self.md)
         self.assertIn(str(alt.with_name(self.docx.stem + "_导出2.docx")), result)
         self.assertEqual(alt.read_bytes(), b"other")
+
+    def test_doctor_is_read_only(self):
+        data = json.loads(self.cli("doctor", "--json"))
+        self.assertTrue(data["ready"]["docx"])
+        self.assertEqual(data["ready"]["review"], data["ready"]["pdf"] and bool(pymupdf))
+        self.assertTrue(all(check["ok"] for check in data["checks"] if check["required"]))
+        # A custom template can be derived on demand. doctor must not derive it.
+        custom = self.project / "custom.yaml"
+        custom.write_text("reference:\n  file: new.docx\n  source: source.docx\n", encoding="utf8")
+        src = self.project / "source.docx"
+        src.write_bytes((self.skill / "assets/templates/reference.docx").read_bytes())
+        self.cli("doctor", "--profile", custom)
+        self.assertFalse((self.project / "new.docx").exists())
+        src.write_bytes(b"broken")
+        broken = json.loads(self.cli("doctor", "--profile", custom, "--json", status=1))
+        self.assertFalse(broken["ready"]["docx"])
+        self.assertFalse(any(x["ok"] for x in broken["checks"] if x["name"] == "template"))
+
+    def test_doctor_without_python_packages(self):
+        proc = subprocess.run([sys.executable, "-S", self.entry, "doctor", "--json"],
+                              capture_output=True, encoding="utf8", cwd=self.project)
+        self.assertEqual(proc.returncode, 1)
+        checks = {c["name"]: c for c in json.loads(proc.stdout)["checks"]}
+        self.assertTrue(checks["PyYAML"]["required"])
+        self.assertFalse(checks["PyYAML"]["ok"])
+        self.assertFalse(checks["PyMuPDF"]["required"])
+        self.assertFalse(checks["PyMuPDF"]["ok"])
+        self.assertTrue(checks["Pandoc"]["ok"])
+
+    def test_build_json_and_failure_locations(self):
+        first = json.loads(self.cli("build", self.md, "--json"))
+        self.assertEqual(Path(first["docx"]), self.docx)
+        self.assertEqual(first["counts"], {"equations": 3, "figures": 0, "tables": 1})
+        self.assertIsNone(first["renderer"])
+        self.assertEqual(first["review"]["status"], "not_requested")
+        self.md.write_text("# 标题\n\n![图](缺失.png)", encoding="utf8")
+        failed = json.loads(self.cli("build", self.md, "--review", "--json", status=1))
+        self.assertIsNone(failed["docx"])
+        self.assertEqual(failed["review"]["status"], "not_run")
+        self.assertEqual(failed["diagnostics"][0]["line"], 3)
+        self.assertEqual(failed["diagnostics"][0]["severity"], "error")
+        self.assertNotEqual(first["log"], failed["log"])
+        self.assertTrue(Path(first["log"]).is_file())
+        self.assertEqual(json.loads(Path(failed["log"]).read_text(encoding="utf8"))["exit_code"], 1)
+
+    def test_agent_keeps_full_diagnostics_in_log(self):
+        self.md.write_text("\n\n".join(f"![图 {n}](missing-{n}.png)" for n in range(9)), encoding="utf8")
+        output = self.cli("build", self.md, "--agent", status=1)
+        self.assertIn("missing-0.png", output)
+        self.assertNotIn("missing-8.png", output)
+        log = next(self.md.parent.rglob("build.json"))
+        self.assertIn(str(log), output)
+        issues = json.loads(log.read_text(encoding="utf8"))["diagnostics"]
+        self.assertEqual([issue["line"] for issue in issues], list(range(1, 18, 2)))
+
+    def build_json(self, status=0, **kwargs):
+        with redirect_stdout(io.StringIO()) as stream:
+            code = mdreport.cmd_build(self.md, self.docx, profile_path=self.profile,
+                                      review=True, mode="json", **kwargs)
+        self.assertEqual(code, status, stream.getvalue())
+        return json.loads(stream.getvalue())
+
+    def test_optional_review_without_renderer(self):
+        with patch.object(mdreport, "find_soffice", return_value=None):
+            preview = self.build_json()
+            partial = self.build_json(status=2, do_pdf=True)
+        self.assertEqual(preview["status"], "ok")
+        self.assertEqual(partial["status"], "partial")
+        for data in (preview, partial):
+            self.assertEqual(data["review"]["status"], "unavailable")
+            self.assertFalse(data["review"]["overviews"])
+            self.assertTrue(Path(data["docx"]).is_file())
+            self.assertIsNone(data["pdf"])
+
+    def test_no_pymupdf(self):
+        with patch.dict(sys.modules, {"page_review": None}), \
+                patch.object(mdreport, "find_soffice", return_value="soffice"), \
+                patch("rendering._convert") as convert:
+            data = self.build_json()
+            convert.assert_not_called()
+        self.assertEqual(data["review"]["status"], "unavailable")
+        self.assertEqual(data["diagnostics"][0]["code"], "W403")
+
+    def test_review_directory_unwritable(self):
+        (self.md.parent / ".mdreport").write_text("unrelated file", encoding="utf8")
+        data = self.build_json()
+        self.assertEqual(data["review"]["status"], "failed")
+        self.assertIsNone(data["log"])
+        self.assertTrue(zipfile.is_zipfile(data["docx"]))
+        self.assertEqual((self.md.parent / ".mdreport").read_text(encoding="utf8"), "unrelated file")
+
+    @staticmethod
+    def sample_pdf(result, executable, work):
+        path = work / "preview.pdf"
+        with pymupdf.open() as doc:
+            for n in range(1, 7):
+                page = doc.new_page()
+                page.insert_text((260, 800), f"Page {n} of 6")
+                if n == 6:
+                    page.insert_text((72, 90), "a = 1\nprint(a)")
+                elif n != 3:
+                    page.draw_rect((80, 100, 500, 600))
+            doc.save(str(path))
+        return path
+
+    @unittest.skipUnless(pymupdf, "PyMuPDF needed for PNG tests")
+    def test_preview_isolation_and_page_ranges(self):
+        existing = self.docx.with_suffix(".pdf")
+        existing.write_bytes(b"previous delivery")
+        with patch.object(mdreport, "find_soffice", return_value="soffice"), \
+                patch("rendering.tool_version", return_value="26.8"), \
+                patch("rendering._convert", side_effect=self.sample_pdf) as convert:
+            data = self.build_json(pages={2, 99})
+            convert.assert_called_once()
+        self.assertEqual(existing.read_bytes(), b"previous delivery")
+        self.assertIsNone(data["pdf"])
+        self.assertEqual(data["pages"], 6)
+        review = data["review"]
+        self.assertEqual(review["status"], "warnings")
+        self.assertEqual([(s["first_page"], s["last_page"]) for s in review["overviews"]], [(1, 4), (5, 6)])
+        self.assertEqual([s["page"] for s in review["details"]], [2, 3, 6])
+        self.assertEqual({d["code"]: d["page"] for d in data["diagnostics"]},
+                         {"W303": 3, "W301": 6, "W405": 99})
+        for image in review["overviews"] + review["details"]:
+            self.assertGreater(pymupdf.Pixmap(image["path"]).width, 1000)
+            self.assertEqual(Path(image["path"]).parent, Path(data["log"]).parent)
+        self.assertEqual(list(self.md.parent.rglob("*.pdf")), [existing])
+        with patch.object(mdreport, "find_soffice", return_value=None):
+            retry = self.build_json()
+        self.assertNotEqual(data["log"], retry["log"])
+        self.assertFalse(retry["review"]["overviews"])
+        self.assertFalse(retry["review"]["details"])
+
+    @unittest.skipUnless(pymupdf, "PyMuPDF needed for PNG tests")
+    def test_preview_failure_preserves_pdf(self):
+        with patch.object(mdreport, "find_soffice", return_value="soffice"), \
+                patch("rendering.tool_version", return_value="26.8"), \
+                patch("rendering._convert", side_effect=self.sample_pdf), \
+                patch("page_review.make_previews", side_effect=OSError("no space")):
+            data = self.build_json(do_pdf=True)
+        self.assertEqual(data["review"]["status"], "failed")
+        self.assertEqual(data["diagnostics"][0]["code"], "W404")
+        self.assertFalse(data["review"]["overviews"])
+        with pymupdf.open(data["pdf"]) as doc:
+            self.assertEqual(len(doc), 6)
+
+    @unittest.skipUnless(pymupdf, "PyMuPDF needed for PNG tests")
+    def test_pdf_and_short_document_share_render(self):
+        def short_pdf(result, executable, work):
+            path = work / "short.pdf"
+            with pymupdf.open() as doc:
+                doc.new_page().insert_text((80, 90), "Single short page")
+                doc.save(str(path))
+            return path
+
+        with patch.object(mdreport, "find_soffice", return_value="soffice"), \
+                patch("rendering.tool_version", return_value="26.8"), \
+                patch("rendering._convert", side_effect=short_pdf) as convert:
+            data = self.build_json(do_pdf=True)
+            convert.assert_called_once()
+        self.assertEqual(data["review"]["status"], "ready")
+        self.assertEqual(data["review"]["details"], [])
+        self.assertEqual(data["diagnostics"], [])
+        self.assertTrue(Path(data["pdf"]).is_file())
+        self.assertTrue(Path(data["review"]["overviews"][0]["path"]).is_file())

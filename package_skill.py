@@ -15,8 +15,12 @@ def package():
     source = ROOT / "skill"
     for item in [source / "SKILL.md", source / "agents/openai.yaml", *source.glob("references/*.md")]:
         files[item.relative_to(source)] = item
-    for script in ("mdreport.py", "docxpost.py", "build_reference.py"):
+    for script in ("mdreport.py", "docxpost.py", "build_reference.py", "reporting.py",
+                   "rendering.py", "page_review.py", "pagination.py", "profiles.py",
+                   "publishing.py", "references.lua"):
         files[Path("scripts") / script] = SRC / script
+    files[Path("assets/profiles/academic.yaml")] = SRC / "profiles/academic.yaml"
+    files[Path("assets/templates/academic.docx")] = SRC / "templates/academic.docx"
     for name, src in files.items():
         (target / name).parent.mkdir(parents=True, exist_ok=True)
         copyfile(src, target / name)

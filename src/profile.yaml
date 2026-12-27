@@ -36,6 +36,17 @@ figure:
   center: true
   max_width_cm: 15.5        # 版心 16.0 cm，留 0.5 余量
 
+code:
+  font: Consolas
+  east_asia_font: 宋体
+  size_pt: 9
+  background: "F2F4F7"
+  highlight: true           # 使用 Pandoc 的语言高亮。false 关闭高亮
+  keep_together_max_lines: 6  # 含估计折行，超过时允许跨页
+
+review:
+  page_number_corner: left   # 预览页码位置，left 左上角，right 右上角
+
 checks:
   table_caption_pattern: '^表\s*\d+'
   require_caption_above_table: true

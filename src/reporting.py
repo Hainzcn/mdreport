@@ -1,0 +1,121 @@
+"""One build result for the terminal, agent, JSON output and detailed log."""
+import json
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+class BuildError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class Result:
+    def __init__(self, command, review=False):
+        self.command = command
+        self.docx = self.pdf = self.pages = self.renderer = None
+        self.source = {}
+        self.counts = {}
+        self.features = {}
+        self.review = {"status": "not_run" if review else "not_requested",
+                       "overviews": [], "details": [], "flagged_pages": []}
+        self.diagnostics = []
+        self.log = None
+        self.trace = {}
+        self.layout = {}  # Only used to match semantic paragraphs in the PDF.
+        self.started = time.monotonic()
+
+    def issue(self, code, message, **location):
+        severity = "error" if code.startswith("E") else "warning"
+        self.diagnostics.append(dict(severity=severity, code=code, message=message, **location))
+
+    def start_log(self, output):
+        # An old or concurrent run must never supply this run's previews.
+        try:
+            parent = output.parent / ".mdreport" / output.stem
+            parent.mkdir(parents=True, exist_ok=True)
+            self.log = Path(tempfile.mkdtemp(dir=parent, prefix="run-")) / "build.json"
+        except OSError as exc:
+            self.issue("W304", f"无法创建构建目录，请检查输出目录权限。{exc}")
+
+    def finish(self, code, mode="text"):
+        status = "ok" if code == 0 else "error"
+        if code and self.command == "build" and self.docx:
+            status = "partial"
+        data = dict(command=self.command, status=status, exit_code=code, diagnostics=self.diagnostics)
+        if self.source:
+            data["source"] = self.source
+        if self.features:
+            data["features"] = self.features
+        if self.command != "check":
+            data.update(docx=self.docx, pdf=self.pdf, pages=self.pages, counts=self.counts,
+                        renderer=self.renderer, review=self.review, log=self.log)
+        if self.log:
+            self.trace["elapsed_seconds"] = round(time.monotonic() - self.started, 3)
+            try:
+                self.log.write_text(json.dumps(dict(data, trace=self.trace), ensure_ascii=False,
+                                               default=str, indent=2), encoding="utf-8")
+            except OSError as exc:
+                self.log = data["log"] = None
+                self.issue("W304", f"无法写入日志，请检查权限和剩余空间。{exc}")
+        if mode == "json":
+            print(json.dumps(data, ensure_ascii=False, default=str))
+        else:
+            self._print(status, mode == "agent")
+        return code
+
+    def _print(self, status, agent):
+        if agent:
+            suffix = " WITH WARNINGS" if status == "ok" and self.diagnostics else ""
+            print(f"{self.command.upper()} {status.upper()}{suffix}")
+        elif self.source:
+            print("文件：{path}　汉字 {characters} 字　标题 {headings} 个　表格 {tables} 个　"
+                  "图片 {images} 张　表题 {captions} 个".format(**self.source))
+        if self.docx and self.command == "build":
+            if not agent:
+                print("DOCX 结构检查通过，数学对象 {equations}，绘图 {figures}，表格 {tables}".format(**self.counts))
+            print(f"DOCX: {self.docx}")
+        if self.pdf:
+            print(f"PDF: {self.pdf}")
+        summary = []
+        if self.pages is not None:
+            summary.append(f"pages: {self.pages}")
+        if agent:
+            summary.extend(f"{key}: {value}" for key, value in self.counts.items())
+            summary.extend(f"{key}: {value}" for key, value in self.features.items() if value)
+        if self.renderer:
+            summary.append("renderer: {name} {version}".format(**self.renderer))
+        if summary:
+            print(" | ".join(summary))
+        if self.docx and self.command == "build":
+            state = self.review["status"]
+            note = "待查看" if state in ("ready", "warnings") else "未执行页面视觉复核"
+            print(f"review: {state} ({note})")
+        for item in self.review["overviews"]:
+            print(f"preview: {item['path']}")
+        for item in self.review["details"]:
+            print("page {page}: {path}".format(**item))
+        # Limit repeated source diagnostics, but always locate every flagged page.
+        repeated = {}
+        hidden = 0
+        for issue in self.diagnostics:
+            if agent and self.log and issue["code"] in ("W101", "E101"):
+                key = issue["code"]
+                repeated[key] = repeated.get(key, 0) + 1
+                if repeated[key] > 5:
+                    hidden += 1
+                    continue
+            location = "".join(f" | {key} {issue[key]}" for key in ("line", "page") if key in issue)
+            msg = issue["message"]
+            if agent and self.log:
+                msg = " ".join(msg.split())
+                if len(msg) > 220:
+                    msg = msg[:217] + "..."
+            stream = sys.stderr if issue["severity"] == "error" and not agent else sys.stdout
+            print(f"{issue['code']}{location} | {msg}", file=stream)
+        if hidden:
+            print(f"另有 {hidden} 条源文件诊断，详见日志。")
+        if self.log and (not agent or self.diagnostics):
+            print(f"log: {self.log}")

@@ -9,81 +9,158 @@
     python build_reference.py 样板.docx 输出.docx
 """
 import re
-import shutil
+import posixpath
+from xml.dom import minidom
 import sys
 import zipfile
 from pathlib import Path
 
-NS_KEEP = ("xmlns:w=", "xmlns:r=", "xmlns:wp=", "xmlns:a=", "xmlns:pic=",
-           "xmlns:m=", "xmlns:w14=", "xmlns:w15=", "xmlns:mc=", "xmlns:o=",
-           "xmlns:v=", "xmlns:w10=", "xmlns:wne=", "xmlns:wps=", "xmlns:wpg=",
-           "xmlns:wpi=", "xmlns:wpc=", "xmlns:cx=", "xmlns:cx1=", "xmlns:cx2=",
-           "xmlns:cx3=", "xmlns:cx4=", "xmlns:cx5=", "xmlns:cx6=", "xmlns:cx7=",
-           "xmlns:cx8=", "xmlns:aink=", "xmlns:am3d=", "xmlns:oel=")
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+HEADER = re.compile(r"word/(header|footer)\d*\.xml$")
+KEEP = re.compile(r"word/(?:(?:styles|numbering|fontTable)|theme/theme\d+)\.xml$")
 
 
-def _root_attrs(document_xml: str) -> str:
-    """取原 document.xml 根标签上的全部命名空间声明，避免重写时丢前缀。"""
-    m = re.search(r"<w:document\b([^>]*)>", document_xml)
-    raw = m.group(1) if m else ""
-    parts = re.findall(r'(xmlns:[\w]+="[^"]*")', raw)
-    return " ".join(parts)
+def _simple_header(data):
+    return not re.search(rb'<w:(?:drawing|object|pict|altChunk|ins|del|commentReference)\b|\br:(?:id|embed|link)=', data)
 
 
-def _sect_pr(document_xml: str) -> str:
-    """取 body 末尾的 sectPr（含页脚引用、纸张与页边距）。"""
-    i = document_xml.rfind("<w:sectPr")
-    if i < 0:
-        return ('<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
-                '<w:pgMar w:top="1361" w:right="1361" w:bottom="1361" '
-                'w:left="1474" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>')
-    j = document_xml.find("</w:sectPr>", i)
-    return document_xml[i:j + len("</w:sectPr>")]
+def notes(z, sections):
+    notes = []
+    if sections > 1:
+        notes.append("样板含多个节，仅采用最后一节的页面设置。")
+    if any(HEADER.fullmatch(n) for n in z.namelist()):
+        notes.append("保留最后一节引用的简单页眉页脚及其中的文字和页码，分发前请核对。")
+        if any(HEADER.fullmatch(n) and not _simple_header(z.read(n)) for n in z.namelist()):
+            notes.append("含插图、修订或外部关系的复杂页眉页脚将跳过。")
+    return notes
 
 
-def build(src: Path, dst: Path) -> dict:
+def _filter_xml(data, keep):
+    root = minidom.parseString(data)
+    for node in list(root.documentElement.childNodes):
+        if node.nodeType == node.ELEMENT_NODE and not keep(node):
+            node.parentNode.removeChild(node)
+    return root.toxml(encoding="utf-8")
+
+
+def _extract(z):
+    # Keep the namespace declarations, but discard all source content, revisions,
+    # notes, metadata, macros, attachments and unrelated relationships.
+    doc = minidom.parseString(z.read("word/document.xml"))
+    bodies = doc.getElementsByTagNameNS(W, "body")
+    if not bodies:
+        raise ValueError("样板缺少 Word 正文结构。")
+    body = bodies[0]
+    sections = [n for n in body.childNodes if n.localName == "sectPr"]
+    if sections:
+        sect = sections[-1]
+    else:
+        sect = doc.createElementNS(W, "w:sectPr")
+        doc.documentElement.setAttribute("xmlns:w", W)
+    for node in list(body.childNodes):
+        body.removeChild(node)
+    body.appendChild(sect)
+    if not sect.getElementsByTagNameNS(W, "pgSz"):
+        doc.documentElement.setAttribute("xmlns:w", W)
+        size = doc.createElementNS(W, "w:pgSz")
+        size.setAttributeNS(W, "w:w", "11906")
+        size.setAttributeNS(W, "w:h", "16838")
+        margins = sect.getElementsByTagNameNS(W, "pgMar")
+        sect.insertBefore(size, margins[0] if margins else None)
+    for change in list(sect.getElementsByTagNameNS(W, "sectPrChange")):
+        change.parentNode.removeChild(change)
+    refs = {n.getAttributeNS(R, "id") for n in sect.childNodes
+            if n.localName in ("headerReference", "footerReference")}
+    parts = {k: z.read(k) for k in z.namelist() if KEEP.fullmatch(k)}
+    # Preserving compatibility mode avoids the legacy half-cell table offset.
+    if "word/settings.xml" in z.namelist():
+        parts["word/settings.xml"] = _filter_xml(z.read("word/settings.xml"), lambda n:
+            n.localName in ("compat", "evenAndOddHeaders", "defaultTabStop", "mirrorMargins"))
+    if "word/styles.xml" not in parts:
+        raise ValueError("样板缺少 word/styles.xml")
+    retained = set()
+
+    def keep_rel(node):
+        if node.getAttribute("TargetMode") == "External":
+            return False
+        target = posixpath.normpath(posixpath.join("word", node.getAttribute("Target"))).lstrip("/")
+        rid = node.getAttribute("Id")
+        if rid in refs and HEADER.fullmatch(target) and target in z.namelist():
+            data = z.read(target)
+            if _simple_header(data):
+                parts[target] = data
+                retained.add(rid)
+        return target in parts
+
+    rel = "word/_rels/document.xml.rels"
+    parts[rel] = _filter_xml(z.read(rel), keep_rel)
+    for node in list(sect.childNodes):
+        if node.localName in ("headerReference", "footerReference") and node.getAttributeNS(R, "id") not in retained:
+            sect.removeChild(node)
+    parts["word/document.xml"] = doc.toxml(encoding="utf-8")
+    parts["_rels/.rels"] = _filter_xml(z.read("_rels/.rels"), lambda n:
+        n.getAttribute("Type").endswith("/officeDocument") and n.getAttribute("TargetMode") != "External")
+    parts["[Content_Types].xml"] = _filter_xml(z.read("[Content_Types].xml"), lambda n:
+        n.getAttribute("Extension") in ("xml", "rels") or n.getAttribute("PartName").lstrip("/") in parts)
+    return parts
+
+
+def _supplement(styles, base):
+    """Copy missing named styles, resolving ID collisions and style dependencies."""
+    doc = minidom.parseString(styles)
+    original = list(doc.getElementsByTagNameNS(W, "style"))
+    standard = minidom.parseString(base).getElementsByTagNameNS(W, "style")
+
+    def key(s):
+        names = s.getElementsByTagNameNS(W, "name")
+        text = names[0].getAttributeNS(W, "val") if names else ""
+        return s.getAttributeNS(W, "type"), text.strip().casefold()
+
+    named = {key(s): s.getAttributeNS(W, "styleId") for s in original}
+    ids = set(named.values())
+    defaults = {key(s)[0] for s in original if s.getAttributeNS(W, "default") in ("1", "true")}
+    mapping, added = {}, []
+    for style in standard:
+        old = style.getAttributeNS(W, "styleId")
+        if key(style) in named:
+            mapping[old] = named[key(style)]
+            continue
+        sid = old
+        while sid in ids:
+            sid = "Mdr" + sid
+        mapping[old] = sid
+        ids.add(sid)
+        added.append(style)
+    if not added:
+        return styles, 0
+    doc.documentElement.setAttribute("xmlns:w", W)
+    for style in added:
+        copy = doc.importNode(style, True)
+        if key(style)[0] in defaults and copy.hasAttributeNS(W, "default"):
+            copy.removeAttributeNS(W, "default")
+        copy.setAttributeNS(W, "w:styleId", mapping[style.getAttributeNS(W, "styleId")])
+        for tag in ("basedOn", "next", "link"):
+            for ref in copy.getElementsByTagNameNS(W, tag):
+                old = ref.getAttributeNS(W, "val")
+                ref.setAttributeNS(W, "w:val", mapping.get(old, old))
+        doc.documentElement.appendChild(copy)
+    return doc.toxml(encoding="utf-8"), len(added)
+
+
+def build(src: Path, dst: Path, fallback=None) -> dict:
     src, dst = Path(src), Path(dst)
+    if src.resolve() == dst.resolve():
+        raise ValueError("样板与参考文档路径必须不同")
     with zipfile.ZipFile(src) as z:
-        names = z.namelist()
-        parts = {n: z.read(n) for n in names}
+        media = [n for n in z.namelist() if n.startswith("word/media/")]
+        parts = _extract(z)
+    added = 0
+    if fallback:
+        with zipfile.ZipFile(fallback) as z:
+            parts["word/styles.xml"], added = _supplement(parts["word/styles.xml"], z.read("word/styles.xml"))
 
-    doc = parts["word/document.xml"].decode("utf-8")
-    attrs = _root_attrs(doc)
-    sect = _sect_pr(doc)
-
-    # 1) 用最小 body 替换正文：只有 sectPr，没有任何内容与图片引用
-    minimal = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-        f"<w:document {attrs}><w:body>{sect}</w:body></w:document>"
-    )
-    parts["word/document.xml"] = minimal.encode("utf-8")
-
-    # 2) 删掉图片等媒体，并清理 document.xml.rels 中的对应关系
-    media = [n for n in names if n.startswith("word/media/")]
-    for n in media:
-        parts.pop(n, None)
-
-    rels_key = "word/_rels/document.xml.rels"
-    if rels_key in parts:
-        rels = parts[rels_key].decode("utf-8")
-        rels = re.sub(r'<Relationship\b[^>]*Target="media/[^"]*"[^>]*/>', "", rels)
-        parts[rels_key] = rels.encode("utf-8")
-
-    # 3) Content_Types 去掉图片扩展名的 Default（没有媒体就不需要）
-    ct_key = "[Content_Types].xml"
-    if ct_key in parts and media:
-        ct = parts[ct_key].decode("utf-8")
-        for ext in {Path(m).suffix.lstrip(".").lower() for m in media}:
-            ct = re.sub(r'<Default\b[^>]*Extension="%s"[^>]*/>' % ext, "", ct)
-        parts[ct_key] = ct.encode("utf-8")
-
-    # 4) 丢掉不需要的部件（批注、脚注正文、customXml 等）
-    drop_prefix = ("word/comments", "customXml/", "docProps/thumbnail")
-    for n in list(parts):
-        if any(n.startswith(p) for p in drop_prefix):
-            parts.pop(n, None)
-
-    # 5) 首行缩进补一个 twips 回退值：Word 认 firstLineChars，LibreOffice 只认 firstLine，
+    # 首行缩进补一个 twips 回退值：Word 认 firstLineChars，LibreOffice 只认 firstLine，
     #    两者都写，导 PDF 时才不会丢缩进。
     styles_key = "word/styles.xml"
     if styles_key in parts:
@@ -117,8 +194,9 @@ def build(src: Path, dst: Path) -> dict:
     return {
         "parts": len(parts),
         "removed_media": len(media),
+        "styles_added": added,
         "size_kb": round(dst.stat().st_size / 1024, 1),
-        "footer": "word/footer1.xml" in parts,
+        "footer": any(n.startswith("word/footer") for n in parts),
         "indent_fixed": patched_indent,
     }
 

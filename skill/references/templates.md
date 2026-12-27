@@ -1,6 +1,31 @@
 # 选择与维护模板
 
-默认读取技能内 assets/profiles/default.yaml。显式 --profile 使用指定 YAML，未填项采用脚本内置值。命令行相对路径基于调用目录，配置中的 reference.file 和 reference.source 基于 YAML 所在目录。旧配置若用 tools/templates/... 相对项目根目录定位，应改为相对配置文件的路径。
+## 按名称选择
+
+默认 `default` 适合一般报告。`academic` 使用 12 磅宋体正文、1.5 倍行距、四边各 2.54 cm 的页边距，代码为 10 磅、关闭语法高亮。两者均为随包示例，不代表特定单位的要求。
+
+~~~powershell
+python "./scripts/mdreport.py" profiles --project "D:/项目"
+python "./scripts/mdreport.py" build "D:/项目/报告.md" --profile academic
+~~~
+
+## 首次导入
+
+先查看建议，核对题目、标题层级、正文、题注、表格和代码样式。自动匹配按名称或唯一大纲级别进行。`fallback` 表示将使用标准样式。需要替换时带上一个或多个 `--map 角色=样式名`，可用 `styles 样板.docx --json` 查看全部候选。
+
+~~~powershell
+python "./scripts/mdreport.py" import-template "D:/项目/样板.docx" --project "D:/项目" --name 校内
+python "./scripts/mdreport.py" import-template "D:/项目/样板.docx" --project "D:/项目" --name 校内 --confirm
+python "./scripts/mdreport.py" build "D:/项目/报告.md" --profile 校内 --agent --review
+~~~
+
+仅确认时保存，已存在的名称不会覆盖。核对映射时使用的 `--map` 在确认命令中也要保留，例如 `--map "heading1=章题" --map "body=实验正文"`。模板位于项目的 `.mdreport/profiles/校内/`，包含完整配置和参考文档。迁移时一起复制。构建默认在源文件同级查找项目模板，子目录中的报告可用 `--project` 指定根目录。其他命令默认使用工作目录。
+
+导入提取命名样式、最后一节页面设置和简单页眉页脚，不复制样板正文、批注、图片或文档属性。页眉页脚中的文字会保留，含图片或外部关系的复杂页眉页脚会跳过。导入后核对预览。仅靠局部直接格式排版的样板需要先建立对应样式。
+
+## 直接使用 YAML
+
+显式 `--profile` 支持指定 YAML 路径。配置首行可写 `extends: default` 继承随包配置并覆盖部分字段。命令行相对路径基于调用目录，配置中的 reference.file 和 reference.source 基于 YAML 所在目录。
 
 已有参考文档时，将默认配置复制到项目并修改 reference.file。若只有样板，在项目内指定两个不同路径。
 
@@ -18,3 +43,19 @@ python "./scripts/mdreport.py" build "D:/项目/报告.md" --profile "D:/项目/
 ~~~
 
 styles 按名称列出匹配情况。重点核对 Title、heading 1、Body Text、Image Caption、Table Caption 和 Table。styles.shift_headings 控制章节升一级，figure.max_width_cm 限制图宽，table.layout 默认 fixed。抽取会移除正文和图片，含图页眉、复杂分节或批注的样板需单独核验。分发前检查文档属性、页脚和其他保留内容。
+
+## 代码与预览
+
+以下是随包配置的可调部分。保留项目配置中的 reference 部分。字号单位为磅，可按 0.5 磅调整。长代码允许跨页，使用估计折行数决定短代码是否整段保留。预览页码可以移到右上角，不影响交付文档。
+
+~~~yaml
+code:
+  font: Consolas
+  east_asia_font: 宋体
+  size_pt: 9
+  background: "F2F4F7"
+  highlight: true
+  keep_together_max_lines: 6
+review:
+  page_number_corner: left  # 右上角用 right
+~~~

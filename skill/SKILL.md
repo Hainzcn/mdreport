@@ -1,6 +1,6 @@
 ---
 name: mdreport
-description: 从材料撰写 Markdown 报告或将已有 Markdown 按参考模板导出为 Word DOCX，可选同步生成 PDF。适合含中文标题、可编辑数学公式、插图、表格和代码的实验报告、课程作业及技术报告。直接修改现有 Word 的修订或批注时改用文档编辑流程。
+description: 从材料撰写 Markdown 报告或将已有 Markdown 按模板导出为 Word DOCX，可生成 PDF 和带页码的预览图供视觉复核。适合含中文标题、可编辑公式、图表、代码、目录、交叉引用、参考文献或横向页面的实验报告、课程作业及技术报告。支持从 Word 样板导入模板。直接修改已有 Word 的修订或批注时改用文档编辑流程。
 ---
 
 # Markdown 报告导出
@@ -9,13 +9,15 @@ description: 从材料撰写 Markdown 报告或将已有 Markdown 按参考模�
 
 ## 一次构建
 
-使用当前 SKILL.md 所在目录定位脚本。以下 PowerShell 示例在技能目录运行，假定源文件位于项目目录。实际调用时替换源文件路径，也可在项目中用脚本绝对路径运行。
+以当前 SKILL.md 所在目录定位脚本。以下示例在技能目录运行，替换报告路径即可。也可从项目目录用脚本绝对路径调用。
 
 ~~~powershell
-python "./scripts/mdreport.py" build "D:/课程 项目/报告.md"
+python "./scripts/mdreport.py" build "D:/课程 项目/报告.md" --agent --review
 ~~~
 
-需要 Python、PyYAML 和 PATH 中的 Pandoc。默认使用随包模板，在源文件旁生成同名 DOCX。用 `-o "目标路径.docx"` 改名或指定输出目录，已有同名成品通常会被替换。需要 PDF 时加 `--pdf`，依赖 LibreOffice。普通构建已包含源文件检查，无需预先运行 check、复制脚本或重建模板。
+交付前要检查版式时用上面的命令。仅需快速导出时去掉 `--review`。预览只临时渲染 PDF，要交付 PDF 请加 `--pdf`，二者可共用一次渲染。默认在源文件旁生成同名 DOCX，已有同名成品通常会被替换，可用 `-o "目标路径.docx"` 改名。
+
+构建自带源文件和 DOCX 结构检查，直接使用随包模板。初次排查环境或缺少依赖时运行 `python "./scripts/mdreport.py" doctor`。DOCX 需要 Python、PyYAML 和 Pandoc，PDF 另需 LibreOffice，页面预览还需 PyMuPDF。自动化调用用 `--json` 替换 `--agent`。
 
 ## 最小示例
 
@@ -41,10 +43,16 @@ $$
 | 12 | 3 | 4 |
 ~~~
 
-图片相对源文件定位，独占一段，如 `![图 1　速度曲线](speed.png){width=11cm}`。代码使用围栏并保留语言标识。图片路径含空格、附录或特殊语法见 [输入约定](references/syntax.md)。选择自定义配置或更换样板时读 [模板维护](references/templates.md)。
+图片相对源文件定位，独占一段，如 `![图 1　速度曲线](speed.png){width=11cm}`。代码使用围栏并保留语言标识。图片路径含空格、附录或特殊语法见 [输入约定](references/syntax.md)。
+
+默认模板为 `default`，学术报告可选 `--profile academic`。指定项目模板时用 `--profile 模板名` 或 YAML 路径。首次导入用户的 DOCX 样板时按 [模板维护](references/templates.md) 核对样式映射和页眉页脚，保存后按名称复用。
+
+需要目录时加 `--toc`，有本地文献库时用 `--bibliography sources.bib`。交叉引用、文献标识、引用样式或横向分节见 [长报告](references/publishing.md)。核对文献来源，不虚构条目。构建后检查目录和链接目标，分节处核对纸张方向和内容顺序。
 
 ## 核对与交付
 
-核对构建摘要与预期的公式、图片和表格，检查警告。遇到错误按 [故障排查](references/troubleshooting.md) 修正并重试。优先修改 Markdown 或项目配置，保留原始数据和用户指定的版式。
+1. 核对摘要中的公式、图片和表格数量。按 `line` 定位源文件，按 `page` 定位渲染页。异常时读 [故障排查](references/troubleshooting.md)。
+2. 当 `review` 为 `ready` 或 `warnings`，逐张打开本次 `preview` 图。每张总览最多四页，左上角绿色数字表示未触发页面警告，红底白字表示需要重点复核。打开对应的 `page N` 高清图。图题分离时对照插图和图题两页，核对标题、表题、越界和末页余行。额外放大指定页可加 `--review-pages 2,4`。
+3. 确认异常后优先修正 Markdown 或项目配置，再检查新预览。保留原始数据和用户指定的版式，不为消除警告删减内容。同一警告反复出现且无改善时，保留有效成品并说明限制。
 
-以本次输出的 DOCX、PDF 实际路径为准。若仅 DOCX 成功，交付它并说明 PDF 失败原因。结构检查无法判定分页。需要视觉复核时另行渲染并查看页面，关注孤立标题、图题分离和表格溢出。未查看时明确说明未复核页面。交付时按用户要求附上源文件与所需资源。
+只交付本次输出中列出的实际文件。若 PDF 导出失败，交付 DOCX 并说明原因。生成预览后仍须实际查看才能声称完成视觉复核。未查看时明确说明，LibreOffice 与 Word 的分页可能不同。按要求附上源文件与所需资源。
