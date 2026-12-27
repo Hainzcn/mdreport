@@ -33,6 +33,8 @@ Markdown → 源文件检查 → Pandoc → 样式后处理 → 结构校验 →
 
 ## 安装与部署
 
+直接安装 Codex 技能可从 [最新发布页](https://github.com/Hainzcn/mdreport/releases/latest) 下载带版本号的 mdreport 技能包，解压到 Codex 技能目录。确认存在 `mdreport/SKILL.md`，再运行 `python mdreport/scripts/mdreport.py doctor` 检查依赖。
+
 命令行工具和默认模板位于 `src/`。安装上表所列的必需依赖后，在仓库根目录生成独立的 Codex Skill 并运行测试。
 
 ~~~powershell
@@ -389,4 +391,4 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.4.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.5.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
