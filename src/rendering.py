@@ -4,8 +4,9 @@ import re
 import shutil
 import subprocess
 import time
+from contextlib import nullcontext
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 
 
 def find_soffice():
@@ -34,17 +35,30 @@ def tool_version(executable):
     return match[0]
 
 
+def _office_profile(work):
+    # LibreOffice creates deeply nested configuration files. On Windows a
+    # long profile path can kill soffice before it opens even a short DOCX.
+    # The PDF still has to be on the output drive for atomic publication.
+    local = work / "lo"
+    if os.name == "nt" and len(str(local)) > len(gettempdir()) + 12:
+        return TemporaryDirectory(prefix="lo-")
+    return nullcontext(local)
+
+
 def _convert(result, executable, work):
-    profile = (work / "lo").as_uri()
     started = time.monotonic()
-    proc = subprocess.run([executable, "-env:UserInstallation=" + profile, "--headless",
-                           "--convert-to", "pdf", "--outdir", str(work), str(result.docx)],
-                          capture_output=True, timeout=600)
+    with _office_profile(work) as root:
+        profile = Path(root).as_uri()
+        proc = subprocess.run([executable, "-env:UserInstallation=" + profile, "--headless",
+                               "--convert-to", "pdf", "--outdir", str(work), str(result.docx)],
+                              capture_output=True, timeout=600)
     messages = ((proc.stdout or b"") + (proc.stderr or b"")).decode("utf-8", "replace").strip()
     result.trace["libreoffice"] = dict(seconds=round(time.monotonic() - started, 3),
                                        returncode=proc.returncode, output=messages)
     pdf = work / result.docx.with_suffix(".pdf").name
-    if proc.returncode or not pdf.is_file():
+    if proc.returncode:
+        raise RuntimeError(f"LibreOffice 退出码 {proc.returncode}。{messages}")
+    if not pdf.is_file():
         raise RuntimeError(messages or "未生成新 PDF")
     with pdf.open("rb") as f:
         if f.read(5) != b"%PDF-":

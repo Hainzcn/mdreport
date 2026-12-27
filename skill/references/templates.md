@@ -44,6 +44,17 @@ python "./scripts/mdreport.py" build "D:/项目/报告.md" --profile "D:/项目/
 
 styles 按名称列出匹配情况。重点核对 Title、heading 1、Body Text、Image Caption、Table Caption 和 Table。styles.shift_headings 控制章节升一级，figure.max_width_cm 限制图宽，table.layout 默认 fixed。抽取会移除正文和图片，含图页眉、复杂分节或批注的样板需单独核验。分发前检查文档属性、页脚和其他保留内容。
 
+## 标题编号
+
+按调整后的 Word 层级进行编号。要保留既有手写章节号，可在项目 YAML 中将 `numbering.enabled` 改为 `false`。显式的标题属性优先。自定义 `unnumbered_titles` 时写出完整名单，空列表表示只按 Markdown 的显式免编号属性处理。名单只匹配标题一，附录后可带序号和说明。
+
+~~~yaml
+extends: default
+numbering:
+  enabled: true
+  unnumbered_titles: [摘要, Abstract, 前言, 附录, Appendix, 参考文献, References, 致谢, 目录]
+~~~
+
 ## 代码与预览
 
 以下是随包配置的可调部分。保留项目配置中的 reference 部分。字号单位为磅，可按 0.5 磅调整。长代码允许跨页，使用估计折行数决定短代码是否整段保留。预览页码可以移到右上角，不影响交付文档。
@@ -58,4 +69,7 @@ code:
   keep_together_max_lines: 6
 review:
   page_number_corner: left  # 右上角用 right
+  pages_per_sheet: 4        # 1～6，较长的报告可改为 6
 ~~~
+
+总览按页序从左到右、从上到下排列。横向、纵向和混合页面会自动分行，页间距为 4 像素。指定页和问题页仍分别生成高清图。

@@ -190,6 +190,41 @@ class SkillTest(unittest.TestCase):
         self.assertTrue(zipfile.is_zipfile(data["docx"]))
         self.assertEqual((self.md.parent / ".mdreport").read_text(encoding="utf8"), "unrelated file")
 
+    @unittest.skipUnless(os.name == "nt", "Windows LibreOffice profile path limit")
+    def test_long_office_profiles_are_short_isolated_and_ephemeral(self):
+        from rendering import _office_profile
+        work = self.project / ("long" * 16) / ".mdreport-temp"
+        with _office_profile(work) as first, _office_profile(work) as second:
+            self.assertNotEqual(first, second)
+            self.assertTrue(Path(first).is_dir() and Path(second).is_dir())
+            self.assertLess(len(str(first)), len(str(work)))
+        self.assertFalse(Path(first).exists() or Path(second).exists())
+
+    def test_invalid_numbering_and_sheet_settings(self):
+        config = self.md.parent / "错误配置.yaml"
+        self.docx.write_bytes(b"preserve")
+        for setting in ("numbering: {enabled: 1}", "numbering: {unnumbered_titles: 摘要}",
+                        "review: {pages_per_sheet: 0}", "review: {pages_per_sheet: 7}",
+                        "review: {pages_per_sheet: true}"):
+            with self.subTest(setting=setting):
+                config.write_text("extends: default\n" + setting, encoding="utf8")
+                data = json.loads(self.cli("build", self.md, "--profile", config, "--json", status=1))
+                self.assertEqual(data["diagnostics"][0]["code"], "E201")
+                self.assertEqual(self.docx.read_bytes(), b"preserve")
+
+    @unittest.skipUnless(pymupdf, "PyMuPDF needed for PNG tests")
+    def test_profile_sets_six_pages_per_sheet(self):
+        self.profile = self.md.parent / "紧凑.yaml"
+        self.profile.write_text("extends: default\nreview:\n  pages_per_sheet: 6\n", encoding="utf8")
+        with patch.object(mdreport, "find_soffice", return_value="soffice"), \
+                patch("rendering.tool_version", return_value="26.8"), \
+                patch("rendering._convert", side_effect=self.sample_pdf):
+            data = self.build_json()
+        review = data["review"]
+        self.assertEqual([(s["first_page"], s["last_page"]) for s in review["overviews"]], [(1, 6)])
+        self.assertEqual(review["flagged_pages"], [3, 6])
+        self.assertEqual([s["page"] for s in review["details"]], [3, 6])
+
     @staticmethod
     def sample_pdf(result, executable, work):
         path = work / "preview.pdf"

@@ -46,5 +46,21 @@ function Pandoc(doc)
     return pandoc.RawBlock("openxml", '<w:p><w:pPr><w:pStyle w:val="MdreportSection_' ..
       direction .. '" /></w:pPr></w:p>')
   end
-  return doc:walk({Link=link, Div=section})
+  -- Pandoc does not keep arbitrary heading attributes in DOCX. Carry an
+  -- invisible flag through the writer, after resolving link display text.
+  local function heading(el)
+    local value = el.attributes.numbered
+    local yes = el.classes:includes("numbered") or value == "true"
+    local no = el.classes:includes("unnumbered") or value == "false"
+    if (yes and no) or (value and value ~= "true" and value ~= "false") then
+      error("MDREPORT_E109 标题编号属性冲突或无效，请只用 .numbered 或 .unnumbered。" ..
+            pandoc.utils.stringify(el.content))
+    end
+    if yes or no then
+      local flag = yes and "numbered" or "unnumbered"
+      el.content:insert(1, pandoc.RawInline("openxml", "<!--mdreport:" .. flag .. "-->"))
+      return el
+    end
+  end
+  return doc:walk({Link=link, Div=section, Header=heading})
 end

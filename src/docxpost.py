@@ -22,9 +22,10 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 if __package__:
-    from . import publishing
+    from . import heading_numbers, publishing
     from .reporting import BuildError
 else:
+    import heading_numbers
     import publishing
     from reporting import BuildError
 
@@ -549,6 +550,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
 
     doc = parts["word/document.xml"].decode("utf-8")
     book = StyleBook(parts["word/styles.xml"].decode("utf-8"))
+    numbers = heading_numbers.HeadingNumbers(parts, cfg.get("numbering", {}))
     indents = numbering_indents(parts["word/numbering.xml"].decode("utf-8")) \
         if "word/numbering.xml" in parts else {}
 
@@ -643,7 +645,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
             level = int(hm.group(1))
             if (level == 1 and not seen_title and title_id and cfg.get("title_from_first_h1", True)
                     and not (layout.get("citation_args") and 'w:name="_bibliography"' in p)):
-                p = set_pstyle(p, title_id)
+                p = set_pstyle(heading_numbers.FLAG.sub("", p), title_id)
                 seen_title = True
                 toc_after = idx
                 stats["title"] += 1
@@ -652,16 +654,17 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
                 target = heading_ids.get(new_level) or book.sid(f"heading {new_level}")
                 if target:
                     p = set_pstyle(p, target)
+                label = html.unescape("".join(re.findall(r'<[wm]:t(?:\s[^>]*)?>(.*?)</[wm]:t>', p)))
+                p, label = numbers.apply(p, new_level, label)
                 if target and target != book.sid(f"heading {new_level}"):
                     p = re.sub(r"<w:outlineLvl\b[^>]*/>", "", p)
                     p = insert_pPr(p, f'<w:outlineLvl w:val="{new_level - 1}" />')
                 stats["headings"] += 1
-                layout["headings"].append(para_text(p))
+                layout["headings"].append(label)
                 if new_level <= toc_depth:
                     anchor = re.search(r'<w:bookmarkStart\b[^>]*w:name="([^"]+)"', p)
                     if not anchor:
                         raise BuildError("E108", "章节缺少目录书签，请在标题末尾添加 {#标识}。")
-                    label = html.unescape("".join(re.findall(r'<[wm]:t(?:\s[^>]*)?>(.*?)</[wm]:t>', p)))
                     toc_entries.append((new_level, label, anchor[1]))
             p = pagination(p, keep_next=True)
             out_blocks.append((s, e, "p", p))
@@ -767,6 +770,8 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
         out_blocks.append((s, e, "p", p))
 
     # 依据（可能被换过序的）块序列重建 body
+    numbers.write(parts)
+    stats.update(numbered_headings=numbers.numbered, migrated_heading_numbers=numbers.migrated)
     toc = publishing.contents(toc_entries, first_width) if toc_depth else ""
     stats["toc_entries"] = len(toc_entries)
     buf, pos = [toc] if toc_after == -1 else [], 0

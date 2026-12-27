@@ -66,6 +66,29 @@ python src/mdreport.py build report.md --pdf --review --json  # 交付两种格�
 
 输出文件默认与源文件同目录、同名。只需其中一种工作流时执行对应的一条命令。
 
+### 多级标题编号
+
+Word 标题一到三级共用一套原生多级列表。正文中的有序列表和项目符号独立计数。Markdown 只需写标题，默认按下表排版。
+
+| Markdown | Word 样式 | 显示结果 |
+|---|---|---|
+| `# 测量报告` | 文档题目 | 测量报告 |
+| `## 摘要 {.unnumbered}` | 标题一 | 摘要 |
+| `## 测量方法` | 标题一 | 一、测量方法 |
+| `## 数据分析` | 标题一 | 二、数据分析 |
+| `### 原始读数` | 标题二 | 2.1 原始读数 |
+| `### 速度核对 {#speed}` | 标题二 | 2.2 速度核对 |
+| `#### 全程计算` | 标题三 | 2.2.1 全程计算 |
+| `## 附录 A　复算步骤 {-}` | 标题一 | 附录 A　复算步骤 |
+
+用 `{.unnumbered}` 或简写 `{-}` 让当前标题免编号。它保留标题样式、书签和目录项，不消耗同级序号，下级标题也不会误接上一章的编号。摘要、附录、参考文献、致谢和目录等标题一默认免编号，可用 `{.numbered}` 覆盖。编号子标题需要有编号的上级。详见 [输入约定](skill/references/syntax.md)。
+
+旧稿中符合当前序号的“一、”“1.”等手写前缀可自动迁移为列表编号。例如第二章下的“1. 采集”会显示为“2.1 采集”。免编号名单中的标题一会去掉可识别的旧序号。如果要保留手写编号，给该标题加 `{-}`，或在项目中设置 `numbering.enabled: false`。源文件保持原样。
+
+~~~powershell
+python src/mdreport.py build tests/fixtures/numbering.md --toc --pdf --agent --review -o dist/numbering.docx
+~~~
+
 ### 长报告示例
 
 下面的命令用仓库内的 [模拟测量报告](tests/fixtures/publishing.md) 和 [演示文献库](tests/fixtures/sources.bib) 生成三节文档。第二节横排宽表，第三节恢复纵向。示例数据和文献均为虚构。
@@ -81,7 +104,9 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 
 ## 视觉复核
 
-用 `--agent --review` 构建后，打开每个 `preview` 路径。每张总览最多四页，长文档的文件名标明页段。总览和高清图在每页左上角显示常规字重的页码。**绿色数字**表示该页没有触发自动分页警告，**红底白字**表示需重点查看。两种标记均只写入 PNG，交付文件不加标记。要额外查看某几页的高清图，可用 `--review-pages 1,3`。
+用 `--agent --review` 构建后，打开每个 `preview` 路径。总览根据纸张宽高自动分行，页间距为 4 像素，按从左到右、从上到下的顺序阅读。保留整页和页边距。默认每张最多四页，可用 `review.pages_per_sheet` 设为 1～6 页。长文档的文件名标明页段。
+
+总览和高清图在每页左上角显示常规字重的页码。**绿色数字**表示该页没有触发自动分页警告，**红底白字**表示需重点查看。两种标记均只写入 PNG，交付文件不加标记。要额外查看某几页的高清图，可用 `--review-pages 1,3`。
 
 - **W301** 在多页文档中提示末页正文只分布在页面顶部约 30% 内。单页短文不触发此项。
 - **W303** 提示正文区域疑似空白。优先使用模板页边距，纸张尺寸无法对应时忽略顶部和底部各约 7.5%。
@@ -167,8 +192,9 @@ build 会先执行源文件检查。缺图、标题跳级、表格列数错误�
 | Markdown 元素 | 目标样式 | 附加处理 |
 |---|---|---|
 | 首个 `#` | Title（标题） | 不参与章节编号 |
-| `##` | heading 1（标题 1） | 由 heading 2 上移一级 |
-| `###` | heading 2（标题 2） | 由 heading 3 上移一级 |
+| `##` | heading 1（标题 1） | 中文序号和顿号 |
+| `###` | heading 2（标题 2） | 章号与节号用阿拉伯数字，如 2.2 |
+| `####` | heading 3（标题 3） | 如 2.2.1，切换上级后从 1 开始 |
 | 正文段落 | Body Text（正文文本） | 由 First Paragraph / Compact / Text Body 归位；保留首行缩进 |
 | 列表项 | Body Text + 保留 `numPr` | 补充悬挂缩进 240 twips |
 | `表 N　…` | Table Caption（表题） | 放在表格上方，随首行分页 |
@@ -205,6 +231,10 @@ styles:
   info_line_pattern: '^姓名' # 命中的封面信息行居中且不缩进，留空禁用
   info_line_size_hp: 19     # 信息行字号，单位半磅；0 表示沿用正文
 
+numbering:
+  enabled: true
+  unnumbered_titles: [摘要, Abstract, 附录, Appendix, 参考文献, References, 致谢, 目录]
+
 table:
   width_pct: 5000           # 5000 = 100%，即“根据窗口自动调整”
   layout: fixed             # fixed：使用本工具计算的列宽；autofit：交由排版软件重算
@@ -231,6 +261,7 @@ code:
 
 review:
   page_number_corner: left  # 左上角，改为 right 则放到右上角
+  pages_per_sheet: 4        # 每张总览最多 1～6 页
 
 checks:
   table_caption_pattern: '^表\s*\d+'
@@ -309,7 +340,7 @@ python src/build_reference.py 样板.docx 参考.docx
 
 ## 分页回归
 
-默认的 unittest 命令检查 XML、模拟 PDF、诊断位置、PNG 标记、模板导入和长报告功能。Windows PowerShell 下可额外开启三项 LibreOffice 实测，需要安装 PyMuPDF 和 LibreOffice。
+默认的 unittest 命令检查 XML、模拟 PDF、诊断位置、PNG 标记、模板导入、标题编号和长报告功能。Windows PowerShell 下可额外开启五项 LibreOffice 实测，需要安装 PyMuPDF 和 LibreOffice。
 
 ~~~powershell
 $env:MDREPORT_RENDER_TESTS = "1"
@@ -320,4 +351,4 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.0.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.1.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。

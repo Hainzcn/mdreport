@@ -34,6 +34,10 @@ def text_of(p):
     return "".join(n.text or "" if n.tag == W + "t" else separators.get(n.tag, "") for n in p.iter())
 
 
+def toc_labels(paras):
+    return [text_of(p.find("w:hyperlink", NS)) for p in paras if p.find(".//w:instrText", NS) is not None]
+
+
 def flag(p, name):
     tag = p.find("w:pPr/w:" + name, NS)
     if tag is None:
@@ -64,6 +68,120 @@ class Workspace(unittest.TestCase):
 
 
 class DocxLayout(Workspace):
+    def test_heading_numbers_are_native_and_lists_are_independent(self):
+        source = (ROOT / "tests/fixtures/numbering.md").read_text(encoding="utf8")
+        paras = self.build(source, "--toc")
+        with ZipFile(self.result["docx"]) as doc:
+            numbers = ET.fromstring(doc.read("word/numbering.xml"))
+            self.assertNotIn(b"<!--mdreport:", doc.read("word/document.xml"))
+        by_title = {text_of(p): p for p in paras if p.find("w:pPr/w:pStyle", NS) is not None}
+        expected = {"测量方法": 0, "记录条件": 1, "计算公式": 1, "数据分析": 0,
+                    "原始读数": 1, "速度核对": 1, "全程计算": 2, "分段计算": 2, "结论": 0}
+        ids = set()
+        for title, index in expected.items():
+            p = by_title[title]
+            num = p.find("w:pPr/w:numPr", NS)
+            self.assertEqual(num.find("w:ilvl", NS).get(W + "val"), str(index))
+            ids.add(num.find("w:numId", NS).get(W + "val"))
+            self.assertTrue(flag(p, "keepNext"))
+        self.assertEqual(len(ids), 1)
+        num_id = ids.pop()
+        self.assertNotEqual(num_id, "0")
+        instances = numbers.findall("w:num", NS)
+        self.assertEqual(len(instances), len({n.get(W+"numId") for n in instances}))
+        instance = next(n for n in instances if n.get(W+"numId") == num_id)
+        ref = instance.find("w:abstractNumId", NS).get(W+"val")
+        abstract = [n for n in numbers.findall("w:abstractNum", NS) if n.get(W+"abstractNumId") == ref]
+        self.assertEqual(len(abstract), 1)
+        levels = abstract[0].findall("w:lvl", NS)
+        self.assertEqual([l.find("w:numFmt", NS).get(W+"val") for l in levels],
+                         ["chineseCounting", "decimal", "decimal"])
+        self.assertEqual([l.find("w:lvlText", NS).get(W+"val") for l in levels],
+                         ["%1、", "%1.%2", "%1.%2.%3"])
+        self.assertEqual([l.find("w:isLgl", NS) is not None for l in levels], [False, True, True])
+        for name in ("摘要", "附录 A　复算步骤", "示例代码"):
+            p = by_title[name]
+            self.assertEqual(p.find("w:pPr/w:numPr/w:numId", NS).get(W+"val"), "0")
+            self.assertEqual(p.find("w:pPr/w:pStyle", NS).get(W+"val"), "2" if name == "示例代码" else "1")
+        list_ids = [p.find(".//w:numId", NS).get(W+"val") for p in paras if text_of(p).startswith(
+            ("取出起点", "分别用后", "将各段"))]
+        self.assertEqual(len(list_ids), 3)
+        self.assertTrue(set(list_ids).isdisjoint({"0", num_id}))
+        self.assertEqual(self.log["trace"]["postprocess"]["numbered_headings"], 9)
+        self.assertEqual(self.md.read_text(encoding="utf8"), source)
+
+    def test_heading_exceptions_do_not_consume_numbers(self):
+        source = """# 样本
+
+## 摘要
+
+## 起点
+
+### A
+
+### 特例 {#skip .unnumbered}
+
+#### 细节
+
+### B
+
+## 说明 {#note -}
+
+## 方法
+
+### 读数
+
+#### 处理
+
+### 提示 {numbered=false}
+
+### 校验
+
+#### 处理
+
+## 附录 {.numbered}
+
+## 附录B：数据
+
+## 附录（源代码）
+
+## Appendix A
+
+## 参考文献
+
+## 内容 {numbered=true}
+"""
+        paras = self.build(source, "--toc")
+        entries = toc_labels(paras)
+        self.assertEqual(entries, ["摘要", "一、起点", "1.1 A", "特例", "细节", "1.2 B", "说明", "二、方法",
+                                   "2.1 读数", "2.1.1 处理", "提示", "2.2 校验", "2.2.1 处理", "三、附录",
+                                   "附录B：数据", "附录（源代码）", "Appendix A", "参考文献", "四、内容"])
+
+    def test_migrate_legacy_headings_without_double_prefix(self):
+        source = ("# 标题\n\n## 一、**方法**\n\n## 二、数据\n\n### 1. 采集\n\n### 2.2 分析\n\n"
+                  "#### 2.2.1 误差\n\n## 三、附录\n\n## 第七章 自定文字\n\n"
+                  "## $1.2$ 倍的结果\n\n~~~markdown\n## 标题 {.unnumbered}\n~~~")
+        paras = self.build(source, "--toc")
+        entries = toc_labels(paras)
+        self.assertEqual(entries, ["一、方法", "二、数据", "2.1 采集", "2.2 分析", "2.2.1 误差",
+                                   "附录", "第七章 自定文字", "三、1.2 倍的结果"])
+        self.assertIsNotNone(next(p for p in paras if text_of(p) == "方法").find(".//w:b", NS))
+        self.assertEqual(self.log["trace"]["postprocess"]["migrated_heading_numbers"], 6)
+        self.assertEqual(text_of(paras[-1]), "## 标题 {.unnumbered}")
+        self.assertIn("倍的结果", text_of(paras[-2]))
+
+    def test_numbering_profile_and_explicit_override(self):
+        conf = self.root / "编号.yaml"
+        conf.write_text("extends: default\nnumbering:\n  enabled: false\n", encoding="utf8")
+        paras = self.build("# 题目\n\n## 不编号\n\n## 摘要 {.numbered}\n\n## 二、旧编号",
+                           "--profile", conf, "--toc")
+        entries = toc_labels(paras)
+        self.assertEqual(entries, ["不编号", "一、摘要", "二、旧编号"])
+        conf.write_text("extends: default\nnumbering:\n  unnumbered_titles: [说明]\n", encoding="utf8")
+        paras = self.build("# 题目\n\n## 说明\n\n## 摘要\n\n## 结果\n\n## 附录 A\n\n## Appendix B",
+                           "--profile", conf, "--toc")
+        self.assertEqual(toc_labels(paras), ["说明", "一、摘要", "二、结果", "三、附录 A", "四、Appendix B"])
+
     def test_binding_and_both_image_dimensions(self):
         paras = self.build("# Title\n\n## Section\n\n![图 1　纵向图](example.png){width=5cm height=60cm}"
                            "\n\n![图 2　宽图](example.png){width=40cm height=8cm}\n\nAfter")
@@ -213,14 +331,103 @@ class PageChecks(Workspace):
                 sheets, details, _ = page_review.make_previews(doc, self.root, {1}, {"page_number_corner": corner})
                 dx = 0 if corner == "left" else 542
                 for i in (0, 1):
-                    marker(sheets[0]["path"], 14 + i*614 + dx, 14, 1, i == 1)
+                    marker(sheets[0]["path"], 4 + i*604 + dx, 4, 1, i == 1)
                     marker(details[i]["path"], int(dx*2.5), 0, 2.5, i == 1)
             self.assertEqual(before, [page.get_pixmap().samples for page in doc])
+
+    def test_dense_preview_layouts(self):
+        for shapes in ("P", "PP", "PPP", "LLL", "PPPP", "PLP", "PPLL", "PLPLP", "PPPPPP"):
+            with self.subTest(shapes=shapes):
+                rects = [pymupdf.Rect(0, 0, 600, 840) if s == "P" else pymupdf.Rect(0, 0, 840, 600)
+                         for s in shapes]
+                width, height, tiles = page_review._overview_layout(rects)
+                self.assertEqual(len(tiles), len(rects))
+                self.assertLessEqual(max(width, height), 2600)
+                self.assertGreater(sum(w*h for x, y, w, h in tiles) / (width * height), 0.97)
+                previous = None
+                for (x, y, w, h), page in zip(tiles, rects):
+                    self.assertAlmostEqual(w / h, page.width / page.height, delta=0.004)
+                    self.assertTrue(0 < x < x + w < width and 0 < y < y + h < height)
+                    if previous is not None:
+                        a, b, c, d = previous
+                        if y == b:
+                            self.assertEqual(x - a - c, 4)
+                        else:
+                            self.assertEqual((x, y - b - d), (4, 4))
+                    previous = x, y, w, h
+
+    def test_six_page_sheet_keeps_order_and_full_page_corners(self):
+        with pymupdf.open() as doc:
+            for i in range(7):
+                p = doc.new_page(width=600, height=840)
+                shade = (i + 1) / 10
+                p.draw_rect((0, 805, 600, 840), color=None, fill=(shade, 0, 0))
+                p.insert_text((90, 550), "Normal")
+            sheets, _, _ = page_review.make_previews(doc, self.root, set(), {"pages_per_sheet": 6})
+            self.assertEqual([(s["first_page"], s["last_page"]) for s in sheets], [(1, 6), (7, 7)])
+            pix = pymupdf.Pixmap(str(sheets[0]["path"]))
+            self.assertEqual((pix.width, pix.height), (1816, 1692))
+            for i in range(6):
+                x, y = 4 + i % 3 * 604, 4 + i // 3 * 844
+                for offset in (1, 598):
+                    self.assertAlmostEqual(pix.pixel(x + offset, y + 838)[0], 255*(i+1)/10, delta=2)
 
 
 @unittest.skipUnless(pymupdf and os.environ.get("MDREPORT_RENDER_TESTS") == "1",
                      "Set MDREPORT_RENDER_TESTS=1 for the LibreOffice integration suite")
 class RenderedReports(Workspace):
+    def test_long_outline_matches_toc_across_unnumbered_sections(self):
+        source = ["# 多章计数验证", "## 摘要", "测试文档。"]
+        expected = ["摘要"]
+        for chapter, numeral in enumerate([*"一二三四五六七八九十", "十一", "十二"], 1):
+            source += [f"## 测量组 {chapter}", "记录相关信息。"]
+            expected.append(f"{numeral}、测量组 {chapter}")
+            if chapter in (2, 10, 12):
+                for point in range(1, 12 if chapter == 10 else 3):
+                    if point == 2:
+                        source += ["### 参考说明 {-}", "#### 说明细节", "这节不参与计数。"]
+                        expected += ["参考说明", "说明细节"]
+                    source += [f"### 校准点 {point}", "该项需复核。", "#### 记录说明", "不确定度为 1。",
+                               "#### 图表检查", "读取数值。"]
+                    prefix = f"{chapter}.{point}"
+                    expected += [f"{prefix} 校准点 {point}", f"{prefix}.1 记录说明", f"{prefix}.2 图表检查"]
+            if chapter == 3:
+                source += ["## 说明 {-}", "### 注记", "附加说明。"]
+                expected += ["说明", "注记"]
+        source += ["## 附录一　说明", "### 复算", "资料。"]
+        expected += ["附录一　说明", "复算"]
+        paras = self.build("\n\n".join(source), "--toc", "--pdf")
+        self.assertEqual(toc_labels(paras), expected)
+        with pymupdf.open(self.result["pdf"]) as doc:
+            # LibreOffice generates the outline from the actual Word list counters.
+            self.assertEqual([name.replace("、 ", "、") for _, name, _ in doc.get_toc()], expected)
+            lines = [line.strip() for page in doc for line in page.get_text().splitlines()]
+            self.assertIn("十、测量组 10", lines)
+            self.assertIn("10.11.2 图表检查", lines)
+            self.assertIn("12.1.1 记录说明", lines)
+
+    def test_numbered_outline_and_contents_in_pdf(self):
+        source = (ROOT / "tests/fixtures/numbering.md").read_text(encoding="utf8")
+        self.build(source, "--review", "--pdf", "--toc")
+        self.assertEqual(self.result["review"]["flagged_pages"], [])
+        self.assertEqual(self.result["features"]["toc_entries"], 12)
+        with pymupdf.open(self.result["pdf"]) as doc:
+            self.assertEqual(len(doc), 3)
+            entries = [(level, name.replace("、 ", "、"), page) for level, name, page in doc.get_toc()]
+            self.assertIn((1, "摘要", 1), entries)
+            self.assertIn((1, "一、测量方法", 1), entries)
+            self.assertIn((1, "二、数据分析", 2), entries)
+            self.assertIn((2, "2.2 速度核对", 2), entries)
+            self.assertIn((3, "2.2.1 全程计算", 2), entries)
+            self.assertIn((3, "2.2.2 分段计算", 2), entries)
+            self.assertIn((1, "三、结论", 3), entries)
+            self.assertIn((1, "附录 A　复算步骤", 3), entries)
+            self.assertIn((2, "示例代码", 3), entries)
+            self.assertIn("2.2.1 全程计算", doc[0].get_text())
+            self.assertIn("2.2.1 全程计算", doc[1].get_text())
+            self.assertTrue({1, 2} <= {link["page"] for link in doc[0].get_links() if "page" in link})
+            self.assertIn(1, [link.get("page") for link in doc[2].get_links()])
+
     def make_chart(self, width, height):
         with pymupdf.open() as doc:
             page = doc.new_page(width=width, height=height)

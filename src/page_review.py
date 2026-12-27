@@ -1,4 +1,5 @@
 """Optional, numbered PNG review images. Never annotate a delivery PDF."""
+import math
 from pathlib import Path
 
 import pymupdf
@@ -10,11 +11,11 @@ else:
 
 
 PAGES_PER_SHEET = 4
+GAP = 4
 
 
-def _place(canvas, pix, left, top, number, flagged, corner):
+def _place(canvas, pix, left, top, number, flagged, corner, scale):
     canvas.insert_image((left, top, left + pix.width, top + pix.height), pixmap=pix)
-    scale = min(pix.width / 600, pix.height / 600)
     label = str(number)
     size = 44 * scale
     padding = 7 * scale
@@ -29,26 +30,64 @@ def _place(canvas, pix, left, top, number, flagged, corner):
                        label, fontname="helv", fontsize=size, color=color)
 
 
+def _partitions(ratios):
+    """All consecutive row breaks in reading order, at most 32 layouts for six pages."""
+    if not ratios:
+        yield []
+        return
+    for end in range(1, len(ratios) + 1):
+        for rest in _partitions(ratios[end:]):
+            yield [ratios[:end]] + rest
+
+
+def _overview_layout(rects):
+    """Justify whole pages into rows without padding a missing fourth cell."""
+    def score(rows):
+        # Prefer similar row heights, then a sheet close to square. For example
+        # three portrait pages share one row, three landscape pages stack.
+        widths = [sum(row) for row in rows]
+        height = sum(1 / w for w in widths)
+        return (max(widths) / min(widths)) ** 2 * max(height, 1 / height)
+
+    ratios = [r.width / r.height for r in rects]
+    rows = min(_partitions(ratios), key=score)
+    # Preserve the pixel budget of a 600 x 846 thumbnail in either orientation.
+    area = sum(min(600 / min(r.width, r.height), 846 / max(r.width, r.height)) ** 2
+               * r.width * r.height for r in rects)
+    height = sum(1 / sum(row) for row in rows)
+    width = round(min(math.sqrt(area / height), 2500, 2500 / height))
+    width = max(1, width) + (max(map(len, rows)) - 1) * GAP
+    tiles = []
+    y = GAP
+    for row in rows:
+        h = (width - (len(row) - 1) * GAP) / sum(row)
+        x, bottom = GAP, y + max(1, round(h))
+        for aspect in row:
+            tiles.append((round(x), y, max(1, round(x + aspect * h) - round(x)), bottom - y))
+            x += aspect * h + GAP
+        y = bottom + GAP
+    return width + 2 * GAP, y, tiles
+
+
 def _save_image(doc, numbers, flagged, target, corner, *, detail=False):
-    gap = 0 if detail else 14
-    columns = min(2, len(numbers))
-    rows = (len(numbers) + columns - 1) // columns
-    pages = []
-    for n in numbers:
-        page = doc[n - 1]
-        if detail:
-            zoom = min(2.5, 2600 / max(page.rect.width, page.rect.height))
-        else:
-            zoom = min(600 / page.rect.width, 846 / page.rect.height)
-        pages.append(page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom)))
-    w, h = max(p.width for p in pages), max(p.height for p in pages)
+    rects = [doc[n - 1].rect for n in numbers]
+    if detail:
+        rect = rects[0]
+        zoom = min(2.5, 2600 / max(rect.width, rect.height))
+        w, h = math.ceil(rect.width * zoom), math.ceil(rect.height * zoom)
+        tiles = [(0, 0, w, h)]
+    else:
+        w, h, tiles = _overview_layout(rects)
+    # A landscape page should not get a larger label than its portrait neighbor.
+    scale = min(min(tile[2:]) for tile in tiles) / 600
     with pymupdf.open() as sheet:
-        canvas = sheet.new_page(width=gap + columns * (w + gap), height=gap + rows * (h + gap))
-        canvas.draw_rect(canvas.rect, color=None, fill=(0.92, 0.94, 0.96))
-        for i, (n, pix) in enumerate(zip(numbers, pages)):
-            left = gap + (i % columns) * (w + gap) + (w - pix.width) // 2
-            top = gap + (i // columns) * (h + gap) + (h - pix.height) // 2
-            _place(canvas, pix, left, top, n, n in flagged, corner)
+        canvas = sheet.new_page(width=w, height=h)
+        canvas.draw_rect(canvas.rect, color=None, fill=(0.85, 0.88, 0.91))
+        for n, rect, (left, top, width, height) in zip(numbers, rects, tiles):
+            if not detail:
+                zoom = min(width / rect.width, height / rect.height)
+            pix = doc[n - 1].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom))
+            _place(canvas, pix, left, top, n, n in flagged, corner, scale)
         canvas.get_pixmap().save(str(target))
 
 
@@ -59,6 +98,7 @@ def make_previews(doc, directory: Path, requested, layout=None):
         raise ValueError("PDF 没有页面")
     layout = layout or {}
     corner = layout.get("page_number_corner", "left")
+    per_sheet = layout.get("pages_per_sheet", PAGES_PER_SHEET)
     issues = inspect_pages(doc, layout)
     flagged = {}
     for issue in issues:
@@ -66,9 +106,9 @@ def make_previews(doc, directory: Path, requested, layout=None):
             if key in issue:
                 flagged.setdefault(issue[key], []).append(issue["code"])
     overviews, details = [], []
-    for start in range(1, count + 1, PAGES_PER_SHEET):
-        last = min(start + PAGES_PER_SHEET - 1, count)
-        name = "overview.png" if count <= PAGES_PER_SHEET else f"overview-{start:03d}-{last:03d}.png"
+    for start in range(1, count + 1, per_sheet):
+        last = min(start + per_sheet - 1, count)
+        name = "overview.png" if count <= per_sheet else f"overview-{start:03d}-{last:03d}.png"
         _save_image(doc, range(start, last + 1), flagged, directory / name, corner)
         overviews.append({"first_page": start, "last_page": last, "path": str(directory / name)})
     for n in sorted(set(flagged) | set(requested)):

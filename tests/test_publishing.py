@@ -55,7 +55,7 @@ class Publishing(unittest.TestCase):
     def test_toc(self):
         data = self.run_cli("toc.md", "--toc-depth", "2")
         self.assertEqual(data["features"]["toc_entries"], 3)
-        self.assertTrue(self.text.startswith("目录层级测试目录计算方法数据采集实验结果计算方法"))
+        self.assertTrue(self.text.startswith("目录层级测试目录一、计算方法1.1 数据采集二、实验结果计算方法"))
         self.assertEqual(self.text.count("数据质量"), 1)
         links = [h.get(W + "anchor") for h in self.doc.iter(W + "hyperlink")]
         fields = [t.text.split()[1] for t in self.doc.iter(W + "instrText") if "PAGEREF" in t.text]
@@ -111,6 +111,9 @@ class Publishing(unittest.TestCase):
             ("段落\n\n::: {.mdreport-section}\n不应丢弃\n:::\n\n另一段", [], "E107"),
             ("段落\n\n::: {.mdreport-section}\n:::", [], "E107"),
             ("# 单一标题", ["--toc"], "E108"),
+            ("# 题目\n\n## 测试 {.numbered .unnumbered}", [], "E109"),
+            ("# 题目\n\n## 说明 {numbered=maybe}", [], "E109"),
+            ("# 题目\n\n## 说明 {-}\n\n### 小节 {.numbered}", [], "E109"),
         ]
         for content, args, error in cases:
             with self.subTest(content=content, args=args):

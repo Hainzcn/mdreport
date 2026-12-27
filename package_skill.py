@@ -17,7 +17,7 @@ def package():
         files[item.relative_to(source)] = item
     for script in ("mdreport.py", "docxpost.py", "build_reference.py", "reporting.py",
                    "rendering.py", "page_review.py", "pagination.py", "profiles.py",
-                   "publishing.py", "references.lua"):
+                   "publishing.py", "references.lua", "heading_numbers.py"):
         files[Path("scripts") / script] = SRC / script
     files[Path("assets/profiles/academic.yaml")] = SRC / "profiles/academic.yaml"
     files[Path("assets/templates/academic.docx")] = SRC / "templates/academic.docx"

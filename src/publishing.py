@@ -29,8 +29,10 @@ def options(md, result, bibliography=(), csl=None, toc_depth=None):
 
 def pandoc_args(lines, result):
     # Let the AST handle code fences, escaped fragments, forward links and math.
-    # Only request Lua when the source might contain a local link or a section.
-    use_filter = any(re.search(r"\]\(\s*<?#|^ {0,3}\[[^]]+\]:\s*<?#|mdreport-section", line)
+    # Only request Lua for local links, sections and heading numbering flags.
+    use_filter = any(re.search(r"\]\(\s*<?#|^ {0,3}\[[^]]+\]:\s*<?#|mdreport-section|"
+                               r"\{[^}]*?(?:\.(?:un)?numbered\b|\bnumbered\s*=|(?<!\S)-(?=\s|\}))|"
+                               r"\{-(?=\s|\})", line)
                      for line in lines)
     args = ["--lua-filter", str(FILTER)] if use_filter else []
     args.extend(result.layout.get("citation_args", []))
@@ -39,7 +41,7 @@ def pandoc_args(lines, result):
 
 
 def conversion_errors(stderr, code, layout):
-    error = re.search(r"MDREPORT_(E10[57]) ([^\r\n]+)", stderr)
+    error = re.search(r"MDREPORT_(E10[579]) ([^\r\n]+)", stderr)
     if error:
         raise BuildError(error[1], error[2])
     if layout.get("citation_args") and (re.search(

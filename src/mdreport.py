@@ -65,7 +65,7 @@ def load_profile(path: Path) -> dict:
             if not isinstance(raw["reference"][key], str):
                 raise BuildError("E201", f"请在 {path} 将 reference.{key} 设为文件路径")
             raw["reference"][key] = path.resolve().parent / raw["reference"][key]
-    for key in ("styles", "checks", "table", "figure", "code", "review", "pandoc"):
+    for key in ("styles", "checks", "table", "figure", "code", "review", "pandoc", "numbering"):
         if key in raw and not isinstance(raw[key], dict):
             raise BuildError("E201", f"请在 {path} 将 {key} 设为键值映射")
     extra = raw.get("pandoc", {}).get("extra_args", [])
@@ -78,6 +78,15 @@ def load_profile(path: Path) -> dict:
     tb = raw.get("table", {})
     fg = raw.get("figure", {})
     code = raw.get("code", {})
+    numbering = raw.get("numbering", {})
+    excluded = numbering.get("unnumbered_titles", [])
+    if not isinstance(numbering.get("enabled", True), bool):
+        raise BuildError("E201", "numbering.enabled 请填写 true 或 false")
+    if not isinstance(excluded, list) or not all(isinstance(t, str) and t.strip() for t in excluded):
+        raise BuildError("E201", "numbering.unnumbered_titles 请填写标题文字列表")
+    per_sheet = raw.get("review", {}).get("pages_per_sheet", 4)
+    if type(per_sheet) is not int or not 1 <= per_sheet <= 6:
+        raise BuildError("E201", "review.pages_per_sheet 请填写 1 至 6 之间的整数")
     if raw.get("review", {}).get("page_number_corner", "left") not in ("left", "right"):
         raise BuildError("E201", "review.page_number_corner 请填写 left 或 right")
     for name in ("font", "east_asia_font"):
@@ -106,6 +115,7 @@ def load_profile(path: Path) -> dict:
         "heading_styles": {i: st[f"heading{i}"] for i in range(1, 7) if f"heading{i}" in st},
         "table_style": st.get("table", "Table"),
         "code": code,
+        "numbering": numbering,
         "shift_headings": st.get("shift_headings", True),
         "title_from_first_h1": st.get("title_from_first_h1", True),
         "table_caption_pattern": ck.get("table_caption_pattern", r"^表\s*\d+"),
@@ -326,6 +336,7 @@ def build_docx(md, out, prof, result, rebuild):
         return
     raw = prof["raw"]
     result.layout["page_number_corner"] = raw.get("review", {}).get("page_number_corner", "left")
+    result.layout["pages_per_sheet"] = raw.get("review", {}).get("pages_per_sheet", 4)
     for original in (md, raw["reference"]["file"], raw["reference"].get("source")):
         if original and out.resolve() == original.resolve():
             raise BuildError("E300", "请用 -o 指定不同于模板或源文件的输出路径")
@@ -497,7 +508,7 @@ def page_numbers(value):
 
 def main():
     ap = argparse.ArgumentParser(prog="mdreport", description="Markdown → Word 报告导出")
-    ap.add_argument("--version", action="version", version="%(prog)s 2.0.0")
+    ap.add_argument("--version", action="version", version="%(prog)s 2.1.0")
     ap.add_argument("command", choices=["build", "check", "pdf", "styles", "doctor", "profiles", "import-template"])
     ap.add_argument("target", nargs="?", help="build/check 传 md；pdf 传 docx；styles 可传模板")
     ap.add_argument("-o", "--output", help="输出 docx 路径")
