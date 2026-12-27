@@ -30,7 +30,12 @@ class Result:
 
     def issue(self, code, message, severity=None, **location):
         severity = severity or ("error" if code.startswith("E") else "warning")
-        self.diagnostics.append(dict(severity=severity, code=code, message=message, **location))
+        category = {"1": "source", "2": "profile", "4": "render"}.get(code[1:2], "build")
+        if code == "I117":
+            category = "profile"
+        if code in ("I313", "I316") or ("W301" <= code <= "W315" and code not in ("W302", "W304")):
+            category = "layout"
+        self.diagnostics.append(dict(severity=severity, code=code, category=category, message=message, **location))
 
     def start_log(self, output):
         # An old or concurrent run must never supply this run's previews.
@@ -122,7 +127,7 @@ class Result:
         hidden = 0
         for issue in self.diagnostics:
             if agent and issue.get("page") in reused and issue["code"] in (
-                    "W301", "W303", "W305", "W306", "W307", "W308", "W309", "W310", "W311"):
+                    "W301", "W303", "W305", "W306", "W307", "W308", "W309", "W310", "W311", "W314"):
                 continue
             if agent and self.log and issue["code"] in ("W101", "E101"):
                 key = issue["code"]
@@ -143,7 +148,11 @@ class Result:
                     msg = msg[:217] + "..."
             stream = sys.stderr if issue["severity"] == "error" and not agent else sys.stdout
             level = "提示 " if issue["severity"] == "info" else ""
+            if issue["category"] in ("source", "layout"):
+                level = ("原稿" if issue["category"] == "source" else "版式") + level.strip() + " "
             print(f"{issue['code']}{location} | {level}{msg}", file=stream)
+            if issue.get("suggested_yaml"):
+                print("建议合并到项目配置：\n" + issue["suggested_yaml"], file=stream)
             if "bbox_pt" in issue:
                 record = self.review.get("page_map", {}).get(str(issue["page"]), {})
                 for crop in record.get("crops", []):

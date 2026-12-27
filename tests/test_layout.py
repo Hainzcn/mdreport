@@ -69,7 +69,61 @@ class Workspace(unittest.TestCase):
         return self.xml.findall("./w:body/w:p", NS)
 
 
+EQUATIONS = """# 公式回归
+
+## 甲
+
+见 [](#a)，根据[总增益公式](#b)计算。
+
+[$x=y+1$]{#a}
+
+[$\\frac{a}{b}$]{#b}
+
+[$x=1+2+3+4+5+6+7+8+9+10+11+12+13+14+15+16+17+18+19+20$]{#c}
+
+::: {.mdreport-section orientation=landscape}
+:::
+
+## 乙
+
+[$$a=b$$]{#d}
+
+再见 [](#a) 和 [](#d)。
+
+$$z=1$$
+"""
+
+
 class DocxLayout(Workspace):
+    def test_equation_fields_and_geometry(self):
+        paras = self.build(EQUATIONS)
+        self.assertIsNone(self.xml.find(".//w:hyperlink", NS))
+        codes = [c.text.strip() for c in self.xml.iter(W+"instrText")]
+        refs = [c for c in codes if c.startswith("REF ")]
+        self.assertEqual(len(refs), 4)
+        self.assertEqual(refs[0], refs[2])
+        for code in refs:
+            self.assertRegex(code, r"^REF mdrEq[a-f0-9]{20} \\h$")
+        self.assertTrue(any("总增益公式(2)" in text_of(p) for p in paras))
+        self.assertEqual(codes.count(r"SEQ 公式 \* ARABIC"), 4)
+        self.assertEqual(self.result["counts"]["equations"], 5)
+        tabs = [p for p in paras if p.find("w:pPr/w:tabs", NS) is not None]
+        self.assertEqual(len(tabs), 3)
+        self.assertTrue(all(p.find(".//{*}oMathPara") is None for p in tabs))
+        widths = []
+        for p in tabs:
+            stops = p.findall("w:pPr/w:tabs/w:tab", NS)
+            self.assertEqual([s.get(W+"val") for s in stops], ["center", "right"])
+            mid, end = [int(s.get(W+"pos")) for s in stops]
+            widths.append(end)
+            self.assertEqual(mid, end // 2)
+            self.assertEqual(p.find("w:pPr/w:ind", NS).get(W+"firstLineChars"), "0")
+            self.assertEqual(len(p.findall("w:r/w:tab", NS)), 2)
+        self.assertGreater(widths[-1], widths[0])
+        index = next(i for i,p in enumerate(paras) if text_of(p) == "(3)")
+        self.assertTrue(flag(paras[index-1], "keepNext"))
+        self.assertEqual(paras[index].find("w:pPr/w:jc", NS).get(W+"val"), "right")
+
     def test_heading_numbers_are_native_and_lists_are_independent(self):
         source = (ROOT / "tests/fixtures/numbering.md").read_text(encoding="utf8")
         paras = self.build(source, "--toc")
@@ -380,6 +434,18 @@ class PageChecks(Workspace):
 @unittest.skipUnless(pymupdf and os.environ.get("MDREPORT_RENDER_TESTS") == "1",
                      "Set MDREPORT_RENDER_TESTS=1 for the LibreOffice integration suite")
 class RenderedReports(Workspace):
+    def test_equation_alignment_and_chapter_numbers(self):
+        self.build(EQUATIONS, "--review", "--pdf", "--caption-numbering", "chapter")
+        rows = self.result["review"]["equations"]
+        self.assertEqual([r["label"] for r in rows], ["(1-1)", "(1-2)", "(1-3)", "(2-1)"])
+        self.assertEqual([r["split"] for r in rows], [False, False, True, False])
+        for row in rows:
+            self.assertLess(abs(row["center_offset_pt"]), 3)
+            self.assertLess(abs(row["right_offset_pt"]), 2)
+        with pymupdf.open(self.result["pdf"]) as pdf:
+            self.assertIn("总增益公式(1-2)", pdf[0].get_text())
+            self.assertGreaterEqual(len(pdf[0].get_links()), 2)
+
     def test_explicit_title_break_and_formula_review(self):
         config = self.root / "compact.yaml"
         config.write_text("extends: default\nreview: {quality: low}\n", encoding="utf8")

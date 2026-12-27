@@ -121,6 +121,11 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 - **W306 / W308** 提示页尾标题或表题下未发现正文、图片或表格。使用 DOCX 段落样式、PDF 书签和渲染位置，排除页脚页码。
 - **W309 / W307** 分别表示超出纸面和超出版心，预览使用红框和橙框。先排查疑似裁切的 W309。同页多处越界分别输出局部图。W307 局部图中蓝色虚线标出版心边界，W309 红线标出纸面边界。JSON 给出 `priority`、`kind`、`region`、`edge`、`excess_pt` 和 `bbox_pt`。坐标原点为左上角，单位为磅。可定位时附附近文字和源行。
 - **W310** 表示公式预计无法放入单元格，提供表号、行列、所需与分配宽度。公式文字可唯一定位时裁剪所在行与相邻行。仅定位到页时回退至高清整页。没有可靠页码时按表号查总览，再用 `--review-pages` 放大。
+- **公式编号** 将 `[$v=s/t$]{#eq-speed}` 独占一段，正文写 `式[](#eq-speed)` 或 `[速度公式](#eq-speed)`。公式使用当前节的居中制表位，编号使用右对齐制表位，长公式预留不足时另行排号。编号使用 SEQ，引用使用带 `\h` 的 REF 域，正文中的编号可跳转并保持正文样式。按章编号与图表共用 `--caption-numbering chapter`。`--review` 在 `review.equations` 返回实测偏差，W314 附局部图，W315 表示无法定位。
+- **内部链接** 由 `build` 和 `check 成品.docx` 共用同一统计逻辑。统计正文 XML 中的书签超链接及 REF、PAGEREF 域。目录内的页码域随目录链接只计一次，仍检查目标书签。`fields` 包含其他域，不能当作链接数。
+- **原稿与版式** 通过 JSON 的 `diagnostics[].category` 区分（`source`、`layout`）。W115 保留行号、数量和提示，级别为 `info`，不会单独触发 `WITH WARNINGS`。
+- **题目试排** 可用 `python src/mdreport.py build report.md --fit-title --agent`。额外调用一次 LibreOffice 并用 PyMuPDF 检测孤字，按半磅调整，最多缩小 2 磅。显式字号和手动换行优先。自动开启最终预览，仍有孤字时保留 W311。试排失败时保留原字号并提示 W407。
+- **配置建议** W311 可测得字号时、W312 受可放宽的配置上限限制时，输出可合并的 `suggested_yaml` 片段。I117 列出项目模板、同名 YAML 和以 profile 或 mdreport 为独立后缀的配置候选。传入 `--profile` 后不再推荐。
 - **W311** 提示题目末行孤立的汉字，排除显式换行。可在继承 `default` 的项目配置里设置 `styles.title_size_pt: 20`，允许半磅值。省略时保留模板字号。
 - **W312** 提示图片受限，提供图号、源行、请求和实际宽度以及限制来源。`figure.landscape_max_width_cm` 和 `figure.portrait_max_width_cm` 分别覆盖横向节与纵向节的上限，默认沿用 `figure.max_width_cm`。
 - **W116** 表示有引用键但未指定文献库。检查同目录的 BibTeX、CSL JSON 匹配数量和 CSL 候选，按需指定 `--bibliography` 和 `--csl`。不会自动选取或加载候选文件用于排版。

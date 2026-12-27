@@ -43,6 +43,7 @@ class StyleBook:
     def __init__(self, styles_xml: str):
         self.by_name = {}
         self.by_id = {}
+        self.font_twips = {}
         w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
         for style in ET.fromstring(styles_xml).findall(w + "style"):
             sid, name = style.get(w + "styleId"), style.find(w + "name")
@@ -50,6 +51,9 @@ class StyleBook:
                 continue
             text = name.get(w + "val")
             self.by_id[sid] = text
+            size = style.find(w + "rPr/" + w + "sz")
+            if size is not None and size.get(w + "val", "").isdigit():
+                self.font_twips[sid] = int(size.get(w + "val")) * 10
             self.by_name[text.strip().lower()] = sid
 
     def sid(self, name: str, default=None):
@@ -624,6 +628,9 @@ def size_figure(p, layout, cfg, room, section):
             reason = ("本页可用高度（含图题预留）" if actual + .001 < maximum / CM
                       else "当前节版心宽度" if body < round(limit * CM) else "figure." + key)
             info["limited_by"] = reason
+            if reason.startswith("figure.") and body > maximum:
+                width = min(requested, body / CM)
+                info["suggested_yaml"] = f"figure:\n  {orientation}_max_width_cm: {width:.3f}".rstrip("0").rstrip(".")
             layout.setdefault("diagnostics", []).append(dict(
                 code="W312", priority="P2", **info,
                 message=f"{name} 请求宽度 {requested:g} cm，实际 {actual:g} cm，受 {reason} 限制。"))
@@ -916,9 +923,10 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
         # ---- 正文 / 列表
         if name in body_names or not sid:
             p = ohm_font(p)
-            p = fields.equation(p)
             if body_id:
                 p = set_pstyle(p, body_id)
+            if "<w:numPr>" not in p:
+                p = fields.equation(p, body_width, layout, math_width, book.font_twips.get(body_id, 240))
             if "<w:numPr>" in p:
                 num = re.search(r'<w:numId w:val="([^"]*)"', p)
                 lvl = re.search(r'<w:ilvl w:val="([^"]*)"', p)
@@ -948,7 +956,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
     heading_numbers.heading_spacing(parts, style_ids[0])
     word_lists.ordinary(parts, ordinary_ids, bullet_em)
     fields.lists(parts, out_blocks)
-    if stats["figure_captions"] or stats["table_captions"]:
+    if stats["figure_captions"] or stats["table_captions"] or layout.get("equations"):
         word_fields.caption_settings(parts, chapter_captions)
     stats.update(numbered_headings=numbers.numbered, migrated_heading_numbers=numbers.migrated)
     toc = publishing.contents(toc_entries, first_width, toc_depth, parts, book, layout) if toc_depth else ""

@@ -55,10 +55,10 @@ def caption_settings(parts, chapter):
     xml = parts[key].decode("utf-8")
     options = 'w:chapNum="1" w:heading="1" w:sep="hyphen"' if chapter else 'w:chapNum="0"'
     labels = "".join(f'<w:caption w:name="{name}" w:pos="{pos}" w:numFmt="decimal" {options}/>'
-                     for name, pos in (("图", "below"), ("表", "above")))
+                     for name, pos in (("图", "below"), ("表", "above"), ("公式", "below")))
     match = re.search(r"<w:captions\b[^>]*>(.*?)</w:captions>", xml, re.S)
     if match:
-        other = re.sub(r'<w:caption\b(?=[^>]*w:name="[图表]")[^>]*/>', "", match[1])
+        other = re.sub(r'<w:caption\b(?=[^>]*w:name="(?:图|表|公式)")[^>]*/>', "", match[1])
         xml = xml[:match.start(1)] + labels + other + xml[match.end(1):]
     else:
         xml = re.sub(r"<w:captions\b[^>]*/>", "", xml)
@@ -157,6 +157,7 @@ class WordFields:
             return p
         self.sequences.pop("图", None)
         self.sequences.pop("表", None)
+        self.sequences.pop("公式", None)
         return p.replace("</w:p>", field(r"SEQ mdrChapter \h", "") + "</w:p>")
 
     def sequence(self, category, prefix, value, *, chapter=False):
@@ -194,7 +195,7 @@ class WordFields:
         stripped = _remove_prefix(p, m[0])
         return re.sub(r"(?=<w:r\b)", lambda _: label, stripped, count=1)
 
-    def equation(self, p):
+    def equation(self, p, width, layout, measure, em):
         # Number only explicitly bookmarked, standalone equations.
         if "<m:oMath" not in p or text(p).strip() or p.count("<m:oMath>") != 1:
             return p
@@ -202,9 +203,36 @@ class WordFields:
         if not anchor or anchor.start() > p.index("<m:oMath"):
             return p
         n = self.sequences.get("公式", 0) + 1
-        ref, label = self.bookmark("Eq", anchor[1], run("(") + self.sequence("公式", None, n) + run(")"))
-        self.targets[anchor[1]] = ("equation", ref, f"({n})", str(n))
-        return p.replace("</w:p>", run("　") + label + "</w:p>")
+        prefix = field(r"SEQ mdrChapter \c \* ARABIC", self.chapter) + run("-") if self.chapter else ""
+        number = f"({self.chapter}-{n})" if self.chapter else f"({n})"
+        content = run("(") + prefix + self.sequence("公式", None, n, chapter=bool(self.chapter)) + run(")")
+        ref, label = self.bookmark("Eq", anchor[1], content)
+        self.targets[anchor[1]] = ("equation", ref, number, str(n))
+
+        formula = re.search(r"<m:oMath>.*?</m:oMath>", p, re.S)[0]
+        # Keep the same space free on both sides of a centered formula.
+        split = (measure(formula) + 2 * (.6 * len(number) + 1)) * em > width
+        layout.setdefault("equations", []).append(dict(label=number, split=split, width_pt=width / 20))
+        style = re.search(r"<w:pStyle\b[^>]*/>", p)
+        base = style[0] if style else ""
+        ind = '<w:ind w:left="0" w:right="0" w:firstLine="0" w:firstLineChars="0" w:leftChars="0" w:rightChars="0"/>'
+        inner = re.sub(r"^<w:p\b[^>]*>(?:<w:pPr\b[^>]*?/>|<w:pPr>.*?</w:pPr>)?", "", p[:-6], flags=re.S)
+
+        # Display containers own an entire line and would displace the tab stops.
+        inner = re.sub(r"<m:oMathPara>(?:<m:oMathParaPr>.*?</m:oMathParaPr>)?(<m:oMath>.*?</m:oMath>)</m:oMathPara>",
+                       r"\1", inner, flags=re.S)
+
+        def paragraph(align, body, tabs="", keep=False):
+            link = "<w:keepNext/>" if keep else ""
+            return (f'<w:p><w:pPr>{base}{link}<w:keepLines/>{tabs}{ind}'
+                    f'<w:jc w:val="{align}"/></w:pPr>{body}</w:p>')
+
+        if split:
+            return paragraph("center", inner, keep=True) + paragraph("right", label)
+        tabs = (f'<w:tabs><w:tab w:val="center" w:pos="{width // 2}"/>'
+                f'<w:tab w:val="right" w:pos="{width}"/></w:tabs>')
+        tab = "<w:r><w:tab/></w:r>"
+        return paragraph("left", tab + inner + tab + label, tabs)
 
     def lists(self, parts, blocks):
         if not self.bibliographies:
@@ -244,6 +272,13 @@ class WordFields:
             mode = marker[1] if marker else None
             label = text(content)
             value = self.targets.get(name)
+            if value and value[0] == "equation" and mode != "literal":
+                self.refs += 1
+                _, ref, number, _ = value
+                if mode == "page":
+                    return page_field(ref)
+                prefix = run(label) if not mode and label.strip() not in (number, number[1:-1]) else ""
+                return prefix + field(fr"REF {ref} \h", number)
             if mode == "page":
                 self.refs += 1
                 return page_field(value[1] if value else name)
@@ -272,26 +307,36 @@ class WordFields:
         return FLAG.sub("", LINK.sub(replace, SINGLE_CITE.sub(single, xml)))
 
 
-def references(doc):
+def references(doc, *, with_count=False):
     """Read split instruction runs as well as fields rewritten by Word on save."""
     anchors = [h.get(W + "anchor") for h in doc.iter(W + "hyperlink") if h.get(W + "anchor")]
     names = {b.get(W + "name") for b in doc.iter(W + "bookmarkStart")}
     stack = []
     codes = []
+    refs = []
+    link_count = len(anchors)
+
+    def record(code):
+        nonlocal link_count
+        codes.append(code)
+        match = re.match(r'(REF|PAGEREF)\s+"?([^"\s]+)', code, re.I)
+        if not match:
+            return
+        refs.append(match[2])
+        # A TOC page number is part of the same navigation item as its heading.
+        if not any(re.match(r"(?i)\s*TOC\b", "".join(parent)) for parent in stack):
+            link_count += 1
+
     for node in doc.iter():
         if node.tag == W + "fldChar":
             kind = node.get(W + "fldCharType")
             if kind == "begin":
                 stack.append([])
             elif kind == "end" and stack:
-                codes.append("".join(stack.pop()).strip())
+                record("".join(stack.pop()).strip())
         elif node.tag == W + "instrText" and stack:
             stack[-1].append(node.text or "")
         elif node.tag == W + "fldSimple":
-            codes.append(node.get(W + "instr", "").strip())
-    refs = []
-    for code in codes:
-        match = re.match(r'(REF|PAGEREF)\s+"?([^"\s]+)', code, re.I)
-        if match:
-            refs.append(match[2])
-    return anchors, codes, sorted((set(anchors) | set(refs)) - names)
+            record(node.get(W + "instr", "").strip())
+    missing = sorted((set(anchors) | set(refs)) - names)
+    return (link_count if with_count else anchors), codes, missing

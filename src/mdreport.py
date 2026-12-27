@@ -1,5 +1,6 @@
 """Markdown 报告导出。运行 python mdreport.py --help 查看命令。"""
 import argparse
+from copy import deepcopy
 import json
 import math
 import os
@@ -27,7 +28,7 @@ import publishing  # noqa: E402
 import source_checks  # noqa: E402
 import word_fields  # noqa: E402
 import page_cache  # noqa: E402
-from rendering import find_soffice, render, tool_version  # noqa: E402
+from rendering import find_soffice, render, title_probe, tool_version  # noqa: E402
 from reporting import BuildError, Result  # noqa: E402
 
 DEFAULT_PROFILE = profiles.DEFAULT
@@ -257,6 +258,12 @@ def check_source(md: Path, prof: dict, result: Result):
     lines = info["lines"]
     source_checks.inspect_source(info, prof["cfg"], result)
     source_checks.suggest_citations(md, result)
+    if result.layout.get("suggest_profiles"):
+        candidates = profiles.suggestions(md, result.layout["suggest_profiles"])
+        if candidates:
+            args = " 或 ".join(f'--profile "{name}"' for name in candidates)
+            result.issue("I117", "发现项目模板，未自动应用。可选 " + args, severity="info",
+                         profiles=candidates)
     publishing.pandoc_args(lines, result)
     prev = 0
     for ln, lv, txt in info["headings"]:
@@ -359,6 +366,26 @@ def publish_docx(tmp: Path, out: Path, result: Result):
         raise
 
 
+def fitted_config(tmp, cfg, result):
+    if not result.layout.get("fit_title") or cfg.get("title_size_pt") is not None:
+        return cfg
+    layout = deepcopy(result.layout)
+    probe = tmp.with_name("probe.docx")
+    docxpost.process(tmp, probe, deepcopy(cfg), verbose=False, layout=layout)
+    if not layout.get("report_title"):
+        return cfg
+    try:
+        hint = title_probe(probe, layout)
+    except (ImportError, OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+        result.issue("W407", f"题目试排失败，保留原字号。{exc}")
+        return cfg
+    if not hint or "suggested_pt" not in hint:
+        return cfg
+    result.issue("I313", "题目末行孤字，已由 {current_pt:g} 磅调整为 {suggested_pt:g} 磅。".format(**hint),
+                 severity="info", current_pt=hint["current_pt"], suggested_pt=hint["suggested_pt"])
+    return dict(cfg, title_size_pt=hint["suggested_pt"])
+
+
 def build_docx(md, out, prof, result, rebuild):
     if md.suffix.lower() == ".docx":
         raise BuildError("E101", "请提供 Markdown 源文件，转换已有 DOCX 请用 pdf 命令")
@@ -378,13 +405,17 @@ def build_docx(md, out, prof, result, rebuild):
         tmp = Path(work) / "report.docx"
         run_pandoc(md, tmp, ref, raw, result)
         before = validate_docx(tmp)
-        result.trace["postprocess"] = docxpost.process(tmp, tmp, prof["cfg"], verbose=False,
+        cfg = fitted_config(tmp, prof["cfg"], result)
+        result.trace["postprocess"] = docxpost.process(tmp, tmp, cfg, verbose=False,
                                                       layout=result.layout)
         for issue in result.layout.get("diagnostics", []):
             result.issue(**issue)
-        for key in ("figure_sizes", "formula_cells"):
+        for key in ("figure_sizes", "formula_cells", "equations"):
             if key in result.layout:
                 result.trace[key] = result.layout[key]
+        for row in result.layout.get("equations", []):
+            if row["split"]:
+                result.issue("I316", f"公式 {row['label']} 较长，编号另起一行右对齐。", severity="info")
         if result.layout.get("toc") or result.trace["postprocess"]["reference_fields"]:
             page_cache.prepare(tmp, result)
         counts = validate_docx(tmp, final=True)
@@ -394,11 +425,11 @@ def build_docx(md, out, prof, result, rebuild):
         if result.trace["publishing"]["pandoc_args"] or result.layout.get("toc_depth"):
             with zipfile.ZipFile(tmp) as z:
                 doc = ET.fromstring(z.read("word/document.xml"))
-            links, _, bad = word_fields.references(doc)
+            links, _, bad = word_fields.references(doc, with_count=True)
             if bad:
                 raise BuildError("E105", "生成的文档有未解析的书签或引用。" + ", ".join(bad))
             stats = result.trace["postprocess"]
-            result.features = dict(toc_entries=stats["toc_entries"], internal_links=len(links) + stats["reference_fields"],
+            result.features = dict(toc_entries=stats["toc_entries"], internal_links=links,
                                    bibliography_entries=stats["bibliography_entries"], sections=stats["sections"])
         result.docx = publish_docx(tmp, out, result)
 
@@ -601,6 +632,7 @@ def main():
     ap.add_argument("--bibliography", type=Path, action="append", default=[],
                     help="相对 Markdown 的本地文献库，可重复传入")
     ap.add_argument("--csl", type=Path, help="相对 Markdown 的本地 CSL 样式")
+    ap.add_argument("--fit-title", action="store_true", help="试排后仅缩小末行孤字的题目，自动启用预览")
     ap.add_argument("--review", action="store_true", help="生成带页码的 PNG 总览和疑似问题页高清图")
     ap.add_argument("--review-quality", choices=("auto", "low", "standard", "high"),
                     help="总览清晰度，自动启用预览。高清整页和局部图不受影响")
@@ -625,6 +657,10 @@ def main():
     if a.command != "build" and a.page_cache:
         ap.error("--page-cache 仅用于 build")
     options["page_cache"] = a.page_cache or "auto"
+    if a.fit_title:
+        if a.command != "build":
+            ap.error("--fit-title 仅用于 build")
+        options["fit_title"] = a.review = True
     if a.review_quality:
         a.review = True
         options["review_quality"] = a.review_quality
@@ -642,6 +678,8 @@ def main():
     project = a.project or (Path(a.target).resolve().parent if a.command in ("build", "check")
                             and a.target else Path.cwd())
     try:
+        if a.profile is DEFAULT_PROFILE and a.command in ("build", "check"):
+            options["suggest_profiles"] = project
         a.profile = profiles.resolve(a.profile, project)
         if a.command == "profiles":
             if a.target:
@@ -678,8 +716,8 @@ def main():
         try:
             if target.suffix.lower() == ".docx":
                 with zipfile.ZipFile(target) as z:
-                    links, fields, missing = word_fields.references(ET.fromstring(z.read("word/document.xml")))
-                result.features = dict(internal_links=len(links), fields=len(fields))
+                    links, fields, missing = word_fields.references(ET.fromstring(z.read("word/document.xml")), with_count=True)
+                result.features = dict(internal_links=links, fields=len(fields))
                 for name in missing:
                     result.issue("E105", f"Word 域或内部链接指向已失效书签 {name}。", identifier=name)
                 return result.finish(int(bool(missing)), mode)

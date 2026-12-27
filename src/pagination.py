@@ -1,4 +1,5 @@
 """Match rendered PDF geometry against DOCX headings, captions and page margins."""
+import math
 import re
 import unicodedata
 
@@ -128,11 +129,11 @@ def _locate(excess, lines, layout):
         excess["line"] = matches.pop()
 
 
-def _title_wrap(lines, title):
+def title_suggestion(page, lines, title):
     """Match the actual complete title, never an unrelated one-character line."""
     key = _key(title)
     if len(key) < 2:
-        return False
+        return None
     for i, (_, text) in enumerate(lines):
         if not i or not re.fullmatch(r"[\u3400-\u9fff]", _key(text)):
             continue
@@ -140,10 +141,33 @@ def _title_wrap(lines, title):
         for j in range(i-1, -1, -1):
             suffix = _key(lines[j][1]) + suffix
             if suffix == key:
-                return True
+                # Read the actual font of the isolated glyph, including inherited styles.
+                box = lines[i][0] * page.derotation_matrix
+                blocks = page.get_text("dict", clip=box + (-1, -1, 1, 1),
+                                       flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)["blocks"]
+                size = next((round(s["size"] * 2) / 2 for b in blocks for line in b.get("lines", [])
+                             for s in line["spans"] if _key(s["text"]) == _key(text)), None)
+                hint = {}
+                if size and size > 1:
+                    width = lines[i-1][0].width
+                    target = max(1, size - 2, math.floor(2 * size * width / (width + box.width)) / 2)
+                    hint.update(current_pt=size, suggested_pt=target,
+                                suggested_yaml=f"styles:\n  title_size_pt: {target:g}")
+                return hint
             if not key.endswith(suffix):
                 break
-    return False
+    return None
+
+
+def probe_title(doc, layout):
+    for page in doc:
+        lines, _, _ = _scan(page, _body(page, layout))
+        hint = title_suggestion(page, lines, layout["report_title"])
+        if hint is not None:
+            return hint
+        if _key(layout["report_title"]) in "".join(_key(text) for _, text in lines):
+            break
+    return None
 
 
 def _reference_continuation(previous, lines, entries):
@@ -182,6 +206,73 @@ def _formula_pages(layout, pages):
                 yield dict(issue, page=1)
 
 
+def _separate_labels(page, lines, pending):
+    # MuPDF merges touching labels with the last math run. Recover actual
+    # character bounds rather than estimating the label width from its text.
+    rows = []
+    for box, text in lines:
+        before = len(rows)
+        match = re.search(r"\(\d+(?:-\d+)?\)$", text)
+        if (match and match[0] in pending and match.start() and
+                re.search(r"[=≈≤≥+×÷]", text[:match.start()])):
+            clip = box * page.derotation_matrix + (-1, -1, 1, 1)
+            flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+            for block in page.get_text("rawdict", clip=clip, flags=flags)["blocks"]:
+                for line in block.get("lines", []):
+                    chars = [c for s in line["spans"] for c in s["chars"]]
+                    while chars and chars[-1]["c"].isspace():
+                        chars.pop()
+                    if "".join(c["c"] for c in chars).strip() != text:
+                        continue
+                    k = len(match[0])
+                    for part in (chars[:-k], chars[-k:]):
+                        bounds = pymupdf.Rect(part[0]["bbox"])
+                        for c in part[1:]:
+                            bounds |= pymupdf.Rect(c["bbox"])
+                        rows.append((bounds * page.rotation_matrix, "".join(c["c"] for c in part)))
+        if len(rows) == before:
+            rows.append((box, text))
+    return rows
+
+
+def _equation_rows(lines, body, page, pending, measurements):
+    """Measure the math and its label independently, including stacked fractions."""
+    for tag, text in lines:
+        key = _key(text)
+        if key not in pending:
+            continue
+        item = pending[key]
+        mid = (tag.y0 + tag.y1) / 2
+        # Do not confuse standalone references in the body with a right-side number.
+        if tag.x0 < body.x0 + body.width / 2:
+            continue
+        others = [b for b, _ in lines if b is not tag]
+        if item["split"]:
+            above = [b for b in others if b.y1 <= tag.y0 + 2 and b.y1 >= tag.y0 - 30]
+            if above:
+                last = max(above, key=lambda b: b.y1)
+                mid = (last.y0 + last.y1) / 2
+        boxes = [b for b in others if b.y0 - 2 <= mid <= b.y1 + 2]
+        if not boxes:
+            continue
+        math_box = pymupdf.Rect(boxes[0])
+        for b in boxes[1:]:
+            math_box |= b
+        delta = (math_box.x0 + math_box.x1 - body.x0 - body.x1) / 2
+        right = tag.x1 - body.x1
+        gap = tag.x0 - math_box.x1
+        data = dict(**item, page=page, center_offset_pt=round(delta, 2),
+                    right_offset_pt=round(right, 2), gap_pt=None if item["split"] else round(gap, 2))
+        measurements.append(data)
+        del pending[key]
+        if abs(delta) > 5 or abs(right) > 3 or (not item["split"] and gap < 5):
+            reason = f"中心偏差 {delta:+.1f} pt，编号右边缘偏差 {right:+.1f} pt"
+            if not item["split"]:
+                reason += f"，间距 {gap:.1f} pt"
+            yield dict(code="W314", message=f"公式 {key} {reason}，请核对对齐和间距。",
+                       bbox_pt=[round(v, 2) for v in math_box | tag], **data)
+
+
 def inspect_pages(doc, layout):
     """Return independent findings; a split pair refers to both affected pages."""
     def labels(key):
@@ -197,15 +288,22 @@ def inspect_pages(doc, layout):
     previous_images = []
     previous_lines = []
     formula_pages = {}
+    pending = {item["label"]: item for item in layout.get("equations", [])}
+    measurements = []
+    if pending:
+        layout["equation_measurements"] = measurements
     title = layout.get("report_title", "")
     for page in doc:
         n = page.number + 1
         body = _body(page, layout)
         lines, pictures, overflows = _scan(page, body)
+        if pending:
+            rows = _separate_labels(page, lines, pending)
+            issues.extend(_equation_rows(rows, body, n, pending, measurements))
         if layout.get("formula_anchors"):
             formula_pages[n] = lines
-        if title and _title_wrap(lines, title):
-            issues.append(dict(page=n, code="W311", label=title,
+        if title and (hint := title_suggestion(page, lines, title)) is not None:
+            issues.append(dict(page=n, code="W311", label=title, **hint,
                                message=f"题目“{title}”末行只有一个汉字，请检查换行或调整 styles.title_size_pt。"))
             title = ""
         warning = _ink_warning(page, body, len(doc))

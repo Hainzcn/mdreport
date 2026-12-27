@@ -266,6 +266,15 @@ class Native(unittest.TestCase):
             self.assertEqual(doc.TablesOfContents.Count, 1)
             self.assertIn("1.2", assert_pages())
             self.assertEqual(values("REF mdrFig"), ["图 1"]*2)
+            self.assertEqual(values("REF mdrEq"), ["(1)"])
+            eq_ref = next(f for f in doc.Fields if f.Code.Text.strip().startswith("REF mdrEq"))
+            self.assertIn(r"\h", eq_ref.Code.Text)
+            self.assertEqual(eq_ref.Result.Font.Underline, 0)
+            # REF navigation is a field switch, not a Hyperlinks collection item.
+            target = doc.Bookmarks.Item(eq_ref.Code.Text.split()[1]).Range
+            self.assertEqual(target.Text, "(1)")
+            self.assertTrue(any(f.Code.Text.strip().startswith("SEQ 公式") for f in target.Fields))
+            self.assertEqual(eq_ref.Type, 3)  # wdFieldRef
             self.assertEqual(values("REF _Ref")[:4], ["[1]","2","3","[1]"])
             self.assertEqual(para("摘要").Range.ListFormat.ListString, "")
             for i in range(1, 4):
@@ -311,6 +320,9 @@ class Native(unittest.TestCase):
                     r.InsertBefore(category + "  测试\r")
                     doc.Range(pos, pos+1).Paragraphs.First.Style = doc.Styles.Item(-35)
                     doc.Fields.Add(doc.Range(pos+2, pos+2), -1, fr"SEQ {category} \* ARABIC")
+            # Insert an earlier native equation counter and refresh the forward REF.
+            pos = para("独立说明").Range.Start
+            doc.Fields.Add(doc.Range(pos, pos), -1, r"SEQ 公式 \* ARABIC")
             # Rename inside the range, keeping the actual Word bookmark intact.
             r = para("目标章节").Range
             doc.Range(r.Start+2, r.Start+2).InsertAfter("更新")
@@ -326,6 +338,8 @@ class Native(unittest.TestCase):
             doc.Close(0)
             doc = open_copy()
             toc = assert_pages()
+            self.assertEqual(values("SEQ 公式"), ["1", "2"])
+            self.assertEqual(values("REF mdrEq"), ["(2)"])
             self.assertIn("目标更新章节", toc)
             self.assertIn("新增章节位置", toc)
             self.assertNotIn("对照章节", toc)

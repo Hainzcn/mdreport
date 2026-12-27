@@ -75,6 +75,22 @@ def _convert(result, executable, work):
     return pdf
 
 
+def title_probe(docx, layout):
+    """Render a disposable copy before field caching or publishing any output."""
+    import pagination
+    from reporting import Result
+
+    executable = find_soffice()
+    if not executable:
+        raise RuntimeError("缺少 LibreOffice")
+    probe = Result("build")
+    probe.docx = docx
+    with TemporaryDirectory(dir=docx.parent) as work:
+        pdf = _convert(probe, executable, Path(work))
+        with pagination.pymupdf.open(str(pdf)) as doc:
+            return pagination.probe_title(doc, layout)
+
+
 def _inspect(result, pdf, page_review, requested):
     reviewing = result.review["status"] == "not_run"
     try:
@@ -85,6 +101,14 @@ def _inspect(result, pdf, page_review, requested):
                 return
             overviews, details, warnings = page_review.make_previews(
                 doc, result.log.parent, requested, result.layout, index=result.review)
+            if result.layout.get("equations"):
+                measured = result.layout.get("equation_measurements", [])
+                result.review["equations"] = measured
+                found = {row["label"] for row in measured}
+                for item in result.layout["equations"]:
+                    if item["label"] not in found:
+                        warnings.append(dict(code="W315", label=item["label"],
+                                             message=f"未能独立定位公式 {item['label']} 与编号，请检查换行及间距。"))
             for issue in warnings:
                 if issue["code"] == "W310":
                     # Enrich the original pre-render diagnostic, preserving its source line.

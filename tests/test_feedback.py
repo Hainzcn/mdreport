@@ -205,6 +205,31 @@ class Feedback(unittest.TestCase):
         self.assertFalse(self.build("# 测试\n\n[@b1]", "--bibliography", "test.json",
                                     command="check")["diagnostics"])
 
+    def test_profile_suggestions_and_source_notes(self):
+        profile = self.root / "course-profile.yaml"
+        profile.write_text("invalid: [", encoding="utf8")
+        (self.root / "other.yml").touch()
+        data = self.build("# 题目\n\n【待填】", "--preflight", command="check")
+        notes = {d["code"]: d for d in data["diagnostics"]}
+        self.assertEqual(notes["I117"]["profiles"], [str(profile.resolve())])
+        self.assertEqual(notes["W115"]["category"], "source")
+        self.assertTrue(all(d["severity"] == "info" for d in notes.values()))
+        self.assertFalse(self.build("# 题目", "--profile", "default", command="check")["diagnostics"])
+
+    def test_title_fit_opt_in(self):
+        result = mdreport.Result("build")
+        cfg = {"title_size_pt": 18}
+        result.layout["fit_title"] = True
+        self.assertIs(mdreport.fitted_config(None, cfg, result), cfg)
+        with patch.object(mdreport.docxpost, "process"), patch.object(mdreport, "title_probe") as probe:
+            result.layout["report_title"] = "标题"
+            probe.return_value = dict(current_pt=22, suggested_pt=20.5)
+            fitted = mdreport.fitted_config(self.root / "input.docx", {}, result)
+            self.assertEqual(fitted["title_size_pt"], 20.5)
+            probe.side_effect = RuntimeError("unavailable")
+            self.assertEqual(mdreport.fitted_config(self.root / "input.docx", {}, result), {})
+            self.assertEqual(result.diagnostics[-1]["code"], "W407")
+
     def test_directional_limits_and_title(self):
         sample(self.root)
         config = self.root/"custom.yaml"
@@ -214,6 +239,8 @@ class Feedback(unittest.TestCase):
         data = self.build("# 题目\n\n" + image + "\n\n::: {.mdreport-section orientation=landscape}\n:::\n\n"
                           + image.replace("图 4","图 5"), "--profile",config)
         issue, = [d for d in data["diagnostics"] if d["code"] == "W312"]
+        self.assertEqual(issue["suggested_yaml"], f"figure:\n  portrait_max_width_cm: {min(issue['available_cm'], 19.5):g}")
+        self.assertEqual(issue["category"], "layout")
         self.assertEqual((issue["figure"], issue["line"], issue["requested_cm"], issue["actual_cm"],
                           issue["limited_by"]), ("图 4",3,19.5,14,"figure.portrait_max_width_cm"))
         with ZipFile(data["docx"]) as z:
@@ -291,6 +318,24 @@ class Feedback(unittest.TestCase):
             self.assertFalse(page_review._confirmed(retry, 1))
 
     @unittest.skipUnless(pymupdf, "Requires PyMuPDF")
+    def test_equation_drift_and_collision(self):
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=500, height=600)
+            for i, (left, tag) in enumerate(((70,438), (235,360), (215,283)), 1):
+                page.insert_text((left, i*100), "x+y=z" if i != 3 else "x+y=z+1+2+3")
+                page.insert_text((tag, i*100), f"({i})")
+            layout = dict(equations=[dict(label=f"({i})", split=False) for i in range(1,4)],
+                          margins=(50,50,50,50))
+            index = {}
+            _, _, issues = page_review.make_previews(doc, self.root, [], layout, index=index)
+            bad = [d for d in issues if d["code"] == "W314"]
+            self.assertEqual(len(bad), 3)
+            self.assertLess(bad[0]["center_offset_pt"], -100)
+            self.assertLess(bad[1]["right_offset_pt"], -50)
+            self.assertLess(bad[2]["gap_pt"], 5)
+            self.assertTrue(index["page_map"]["1"]["crops"])
+
+    @unittest.skipUnless(pymupdf, "Requires PyMuPDF")
     def test_title_wrap_references_and_formula_fallback(self):
         with pymupdf.open() as doc:
             p = doc.new_page()
@@ -305,6 +350,8 @@ class Feedback(unittest.TestCase):
             report = {}
             _, details, issues = page_review.make_previews(doc, self.root, [], layout, index=report)
             self.assertEqual({d["code"] for d in issues}, {"W311","W310","W301"})
+            hint = next(d for d in issues if d["code"] == "W311")
+            self.assertEqual(hint["suggested_yaml"], "styles:\n  title_size_pt: 20")
             self.assertEqual(issues[-1]["severity"], "info")
             self.assertEqual(report["context_pages"], [1])
             self.assertEqual(details[0]["crops"], [])

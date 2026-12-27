@@ -115,7 +115,7 @@ def _crop(page, issue, target):
         return None
     # Keep nearby baselines and space outside the relevant margin. Show the
     # full table row and adjacent rows for a matched formula.
-    if issue["code"] == "W310":
+    if issue["code"] in ("W310", "W314"):
         clip = pymupdf.Rect(0, box.y0 - 85, paper.width, box.y1 + 85) & paper
     else:
         clip = (visible + (-68, -60, 68, 60)) & paper

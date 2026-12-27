@@ -72,6 +72,8 @@ class Publishing(unittest.TestCase):
     def test_cross_references(self):
         data = self.run_cli("cross-references.md")
         self.assertEqual(data["features"]["internal_links"], 5)
+        checked = self.run_cli("cross-references.docx", command="check")
+        self.assertEqual(checked["features"]["internal_links"], data["features"]["internal_links"])
         self.assertEqual(data["counts"], dict(equations=1, figures=1, tables=1))
         self.assertEqual(data["source"]["captions"], 1)
         self.assertIn("先看 测量结果 中的 图 1 和 表 1", self.text)

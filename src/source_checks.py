@@ -131,7 +131,7 @@ def inspect_source(info, cfg, result):
         for key, positions in placeholders.items():
             if positions:
                 result.issue("W115", f"{key} 共 {len(positions)} 处，交付前请逐项核对。",
-                             line=positions[0], lines=positions, count=len(positions), placeholder=key)
+                             severity="info", line=positions[0], lines=positions, count=len(positions), placeholder=key)
 
 
 def suggest_citations(md, result):
