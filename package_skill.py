@@ -6,22 +6,23 @@ import re
 import yaml
 
 ROOT = Path(__file__).resolve().parent
+SRC = ROOT / "src"
 
 
 def package():
     target = ROOT / "dist/mdreport"
     files = {}
-    source = ROOT / "skill/mdreport"
+    source = ROOT / "skill"
     for item in [source / "SKILL.md", source / "agents/openai.yaml", *source.glob("references/*.md")]:
         files[item.relative_to(source)] = item
     for script in ("mdreport.py", "docxpost.py", "build_reference.py"):
-        files[Path("scripts") / script] = ROOT / script
+        files[Path("scripts") / script] = SRC / script
     for name, src in files.items():
         (target / name).parent.mkdir(parents=True, exist_ok=True)
         copyfile(src, target / name)
 
-    profile = yaml.safe_load((ROOT / "profile.yaml").read_text(encoding="utf-8"))
-    template = ROOT / profile["reference"]["file"]
+    profile = yaml.safe_load((SRC / "profile.yaml").read_text(encoding="utf-8"))
+    template = SRC / profile["reference"]["file"]
     profile["reference"] = {"file": "../templates/reference.docx"}
     config = target / "assets/profiles/default.yaml"
     config.parent.mkdir(parents=True, exist_ok=True)

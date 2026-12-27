@@ -1,4 +1,4 @@
-"""Run with python -m unittest -v test_mdreport."""
+"""Run with python -m unittest discover -s tests -v."""
 import io
 import os
 from contextlib import redirect_stderr, redirect_stdout
@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
-import mdreport
+from src import mdreport
 import package_skill
 
 

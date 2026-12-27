@@ -6,7 +6,7 @@
 这样 pandoc 套用它时不会把样板里的图片一起搬进输出。
 
 用法：
-    python tools/build_reference.py 样板.docx 输出.docx
+    python build_reference.py 样板.docx 输出.docx
 """
 import re
 import shutil

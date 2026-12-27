@@ -24,33 +24,33 @@ Markdown → pandoc（--reference-doc）→ document.xml 后处理 → .docx →
 | Python | ≥ 3.8（验证于 3.10.11） | 运行脚本 | 无需安装本工具，源码目录直接执行 |
 | PyYAML | 6.0.3（已验证） | 读取配置 | `pip install pyyaml` |
 | LibreOffice | 26.8（已验证） | docx → PDF | 自动探测常见安装路径，或 `PATH` 中的 `soffice` |
-| PyMuPDF | 可选 | 输出 PDF 页数 | `pip install pymupdf`；缺失时仅省略页数信息 |
+| PyMuPDF | 可选 | 输出 PDF 页数 | `python -m pip install pymupdf`；缺失时仅省略页数信息 |
 
 仅需 docx 时，可不安装 LibreOffice 与 PyMuPDF。
 
 ## 安装与部署
 
-根目录保留命令行工具。安装上表所列的必需依赖后，在仓库根目录生成独立的 Codex Skill 并运行测试。
+命令行工具和默认模板位于 `src/`。安装上表所列的必需依赖后，在仓库根目录生成独立的 Codex Skill 并运行测试。
 
 ~~~powershell
 python package_skill.py
-python -m unittest -v test_mdreport
+python -m unittest discover -s tests -v
 ~~~
 
-打包脚本从根目录读取三个 Python 脚本、profile.yaml 和参考文档，合并 skill/mdreport 下的技能说明、界面元数据和参考资料。将生成的 **dist/mdreport** 整个目录放到 Codex 技能目录下，或解压 **dist/mdreport.zip** 到该目录。skill/mdreport 仅含说明源文件，不能单独安装。打包不修改已安装的技能。
+打包脚本从 src/ 读取三个 Python 脚本、profile.yaml 和参考文档，合并 skill/ 下的技能说明、界面元数据和参考资料。将生成的 **dist/mdreport** 整个目录放到 Codex 技能目录下，或解压 **dist/mdreport.zip** 到该目录。skill/ 仅含说明源文件，不能单独安装。打包不修改已安装的技能。
 
-默认模板已随包提供。技能内入口为 scripts/mdreport.py，配置为 assets/profiles/default.yaml。下文的命令从仓库根目录执行。验证记录见 [首版回归](验证记录.md)。
+默认模板已随包提供。技能内入口为 scripts/mdreport.py，配置为 assets/profiles/default.yaml。下文的命令从仓库根目录执行。参见 [开发计划](docs/开发计划.md) 和 [验证记录](docs/验证记录.md)。
 
 ```bash
 # 1. 安装 pandoc 并确认可用
 pandoc --version
 
 # 2. 安装 Python 依赖
-pip install pyyaml            # 必需
-pip install pymupdf           # 可选，用于打印 PDF 页数
+python -m pip install -r requirements.txt  # 必需
+python -m pip install pymupdf           # 可选，用于打印 PDF 页数
 
 # 3. 确认模板样式完整
-python mdreport.py styles
+python src/mdreport.py styles
 ```
 
 `styles` 输出每个必需样式的匹配结果。缺失样式时 pandoc 会静默回退到默认值，因此首次部署与每次更换模板后均应执行该命令。
@@ -58,8 +58,8 @@ python mdreport.py styles
 ## 快速开始
 
 ```bash
-python mdreport.py build report.md          # 自动检查源文件并导出 DOCX
-python mdreport.py build report.md --pdf    # 同时需要 PDF 时选用这条
+python src/mdreport.py build report.md          # 自动检查源文件并导出 DOCX
+python src/mdreport.py build report.md --pdf    # 同时需要 PDF 时选用这条
 ```
 
 输出文件与源文件同目录、同名，扩展名为 `.docx` / `.pdf`。
@@ -67,10 +67,10 @@ python mdreport.py build report.md --pdf    # 同时需要 PDF 时选用这条
 ## 命令行接口
 
 ```
-python mdreport.py build  <input.md> [-o <output.docx>] [--pdf] [--rebuild-ref] [--profile <yaml>]
-python mdreport.py check  <input.md> [--profile <yaml>]
-python mdreport.py pdf    <input.docx>
-python mdreport.py styles [template.docx]
+python src/mdreport.py build  <input.md> [-o <output.docx>] [--pdf] [--rebuild-ref] [--profile <yaml>]
+python src/mdreport.py check  <input.md> [--profile <yaml>]
+python src/mdreport.py pdf    <input.docx>
+python src/mdreport.py styles [template.docx]
 ```
 
 | 子命令 | 功能 | 输出 |
@@ -85,7 +85,7 @@ python mdreport.py styles [template.docx]
 | `-o, --output` | `build` | 输出路径；扩展名非 `.docx` 时自动修正。缺省为输入文件同名 `.docx` |
 | `--pdf` | `build` | 转换完成后调用 LibreOffice 导出 PDF |
 | `--rebuild-ref` | `build` | 强制从 `reference.source` 重新抽取参考文档 |
-| `--profile` | build、check、styles | 指定配置文件，缺省为 `profile.yaml` |
+| `--profile` | build、check、styles | 指定配置文件，缺省为 `src/profile.yaml` |
 
 退出码：`0` 表示成功；`check` 在存在结构性错误时返回 `1`；`build` 失败时返回非零值并输出原因。
 
@@ -99,7 +99,7 @@ python mdreport.py styles [template.docx]
 
 ```bash
 cd /path/to/anywhere
-python /path/to/mdreport.py build report.md
+python /path/to/src/mdreport.py build report.md
 ```
 
 ## 输入约定
@@ -116,7 +116,7 @@ build 会先执行源文件检查。缺图、标题跳级、表格列数错误�
 | 图片 | 路径相对 Markdown 文件所在目录 | 转换失败或图片缺失 |
 | 列表 | `-` 或 `1.` 标准语法 | — |
 
-表题判定规则见 `profile.yaml` 的 `checks.table_caption_pattern`，`check` 子命令按同一规则校验。
+表题判定规则见 `src/profile.yaml` 的 `checks.table_caption_pattern`，`check` 子命令按同一规则校验。
 
 ## 样式映射
 
@@ -134,7 +134,7 @@ build 会先执行源文件检查。缺图、标题跳级、表格列数错误�
 
 ## 配置
 
-全部规则集中于 `profile.yaml`，修改配置无需改动代码。
+全部规则集中于 `src/profile.yaml`，修改配置无需改动代码。
 
 ```yaml
 reference:
@@ -187,22 +187,22 @@ checks:
 
 ## 模板管理
 
-参考文档由 `build_reference.py` 从样板文档抽取，仅保留样式表、编号、主题、字体表、页面设置与页脚，剔除正文、图片与多余关系，避免 pandoc 将样板中的图片复制进每份输出。同时为 `firstLineChars` 补充等值 `firstLine` 回退值，使 Word 与 LibreOffice 的首行缩进表现一致。
+参考文档由 `src/build_reference.py` 从样板文档抽取，仅保留样式表、编号、主题、字体表、页面设置与页脚，剔除正文、图片与多余关系，避免 pandoc 将样板中的图片复制进每份输出。同时为 `firstLineChars` 补充等值 `firstLine` 回退值，使 Word 与 LibreOffice 的首行缩进表现一致。
 
 更换模板：
 
 ```bash
 # 复制配置到项目目录，设置 reference.source 和独立的 reference.file，再重建
-python mdreport.py build report.md --profile 项目配置.yaml --rebuild-ref
+python src/mdreport.py build report.md --profile 项目配置.yaml --rebuild-ref
 
 # 确认必需样式齐全
-python mdreport.py styles --profile 项目配置.yaml
+python src/mdreport.py styles --profile 项目配置.yaml
 ```
 
 单独生成参考文档：
 
 ```bash
-python build_reference.py 样板.docx 参考.docx
+python src/build_reference.py 样板.docx 参考.docx
 ```
 
 ## 处理流程
