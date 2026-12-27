@@ -154,7 +154,7 @@ class DocxLayout(Workspace):
 ## 内容 {numbered=true}
 """
         paras = self.build(source, "--toc")
-        entries = toc_labels(paras)
+        entries = self.log["trace"]["toc_headings"]
         self.assertEqual(entries, ["摘要", "一、起点", "1.1 A", "特例", "细节", "1.2 B", "说明", "二、方法",
                                    "2.1 读数", "2.1.1 处理", "提示", "2.2 校验", "2.2.1 处理", "三、附录",
                                    "附录B：数据", "附录（源代码）", "Appendix A", "参考文献", "四、内容"])
@@ -164,7 +164,7 @@ class DocxLayout(Workspace):
                   "#### 2.2.1 误差\n\n## 三、附录\n\n## 第七章 自定文字\n\n"
                   "## $1.2$ 倍的结果\n\n~~~markdown\n## 标题 {.unnumbered}\n~~~")
         paras = self.build(source, "--toc")
-        entries = toc_labels(paras)
+        entries = self.log["trace"]["toc_headings"]
         self.assertEqual(entries, ["一、方法", "二、数据", "2.1 采集", "2.2 分析", "2.2.1 误差",
                                    "附录", "第七章 自定文字", "三、1.2 倍的结果"])
         self.assertIsNotNone(next(p for p in paras if text_of(p) == "方法").find(".//w:b", NS))
@@ -177,12 +177,12 @@ class DocxLayout(Workspace):
         conf.write_text("extends: default\nnumbering:\n  enabled: false\n", encoding="utf8")
         paras = self.build("# 题目\n\n## 不编号\n\n## 摘要 {.numbered}\n\n## 二、旧编号",
                            "--profile", conf, "--toc")
-        entries = toc_labels(paras)
+        entries = self.log["trace"]["toc_headings"]
         self.assertEqual(entries, ["不编号", "一、摘要", "二、旧编号"])
         conf.write_text("extends: default\nnumbering:\n  unnumbered_titles: [说明]\n", encoding="utf8")
         paras = self.build("# 题目\n\n## 说明\n\n## 摘要\n\n## 结果\n\n## 附录 A\n\n## Appendix B",
                            "--profile", conf, "--toc")
-        self.assertEqual(toc_labels(paras), ["说明", "一、摘要", "二、结果", "三、附录 A", "四、Appendix B"])
+        self.assertEqual(self.log["trace"]["toc_headings"], ["说明", "一、摘要", "二、结果", "三、附录 A", "四、Appendix B"])
 
     def test_binding_and_both_image_dimensions(self):
         paras = self.build("# Title\n\n## Section\n\n![图 1　纵向图](example.png){width=5cm height=60cm}"

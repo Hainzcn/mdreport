@@ -53,7 +53,7 @@ $$
 
 默认使用 `default` 的紧凑正文（11 磅、单倍行距）和三线表。只在用户或样板明确要求时选 `academic`（小四、1.5 倍行距）。不要因报告属于课程或科研项目就切换模板。仅调整图宽时继承 `default`。指定项目模板时用 `--profile 模板名` 或 YAML 路径。首次导入用户的 DOCX 样板时按 [模板维护](references/templates.md) 核对样式映射和页眉页脚，保存后按名称复用。
 
-标题 1～3 与同一多级列表的各级关联。题注使用内置 Caption 样式，在简体中文 Word 选择“图表”或“表格”添加同序列题注。文献单引使用完整编号项的 REF 域。需要 Word 原生目录时加 `--toc`。先查看 `page_cache`，交付 Word 时优先确认按 Word 分页缓存成功。W409 表示尚未写入页码，W410 表示使用 LibreOffice 分页。直接编辑 DOCX 后，在 Word 更新域和整个目录，必要时重复更新前向引用。用 `check 成品.docx` 检查失效书签。参见 [长报告](references/publishing.md) 中的动态题注、章节及公式引用、数字文献和横向分节。文献库使用 `--bibliography sources.bib` 指定，不虚构条目。
+标题 1～3 与同一多级列表的各级关联。题注使用内置 Caption 样式，在简体中文 Word 选择“图表”或“表格”添加同序列题注。文献单引使用完整编号项的 REF 域。需要 Word 原生目录时加 `--toc`。交付前确认 `page_cache.toc` 为 `word`。`pending` 表示尚未填充的空域，须在 Word 更新整个目录并保存。除非用户明确要求兼容模式，不要用脚本预填目录。PDF 目录不能证明 DOCX 目录已生成。直接编辑 DOCX 后，在 Word 更新域和整个目录，必要时重复更新前向引用。用 `check 成品.docx` 检查失效书签。参见 [长报告](references/publishing.md) 中的动态题注、章节及公式引用、数字文献和横向分节。文献库使用 `--bibliography sources.bib` 指定，不虚构条目。
 
 ## 核对与交付
 

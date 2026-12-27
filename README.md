@@ -14,7 +14,7 @@ Markdown 报告导出工具。将 Markdown 源文件转换为 Word 文档，按�
 
 ```
 Markdown → 源文件检查 → Pandoc → 样式后处理 → 结构校验 → DOCX
-  可选的目录和引用页码缓存 → 优先按 Word 分页，回退到 LibreOffice
+  可选目录 → Word 根据标题生成目录并写入原生域结果
   预览或 PDF → LibreOffice 导出一次 PDF → 页面检查、PNG 总览和可选交付 PDF
 ```
 
@@ -99,7 +99,9 @@ python src/mdreport.py build tests/fixtures/numbering.md --toc --pdf --agent --r
 python src/mdreport.py build tests/fixtures/publishing.md --profile academic --toc --bibliography sources.bib --review --pdf --agent -o dist/demo.docx
 ~~~
 
-- `--toc` 生成一个可整体更新的 Word TOC 域，内含 PAGEREF。`--toc-depth 2` 只显示前两级。默认优先用 Word 只读打开新建的临时 DOCX 测量分页，将页码写回交付文件。不可用时尝试按 LibreOffice 渲染结果缓存。W409 表示未缓存，W410 表示当前页码来自 LibreOffice。
+- `--toc` 插入一个空的原生 `TOC \o "1-3" \h \z \u` 域。`--toc-depth 2` 只收录前两级。默认由 Microsoft Word 更新整个目录并重新分页。工具核对目标后，从临时副本取回 Word 生成的显示内容、目录书签和页码域，保留原稿中的公式、图表、样式和其他引用。
+- `page_cache.toc` 为 `word` 表示 Word 已生成目录，`pending` 表示空域待更新。若 Word 不可用或核对失败，报告 W409。请在 Word 中按 Ctrl+A、F9，选择更新整个目录并保存。此时仍可用 `build --toc --pdf` 生成带目录的 PDF，PDF 预览不能证明 Word 目录已填充。
+- 显式选择 `--page-cache libreoffice` 时保留旧的兼容方式，脚本预填目录项，LibreOffice 提供页码，标记为 `compatibility`。需要原生 Word 结果时请使用默认模式或 `--page-cache word`。
 - `## 实验结果 {#results}` 可用 `[](#results)` 引用标题文字、`[](#results){.number}` 引用章节编号、`[](#results){.page}` 引用页码。图表和带标识的独立公式使用 SEQ 计数，正文通过 REF 跳转并更新。自定文字可用 `[指定文字](#results){.literal}` 固定。
 - 在 Word 中修改后，全选更新域、更新整个目录，再检查前向引用。需要时再次更新域。保存重开后可用 `check 报告.docx` 检查失效书签。
 - `[@key]`、`[@first; @second]` 使用本地文献库。默认顺序编码 CSL 配合 Word 原生 `[1]` 列表与正文 REF。支持自定义 CSL，作者年份制保持原有格式。文献库和 CSL 相对 Markdown 文件解析。
@@ -368,4 +370,4 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.3.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.3.1。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。

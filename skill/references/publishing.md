@@ -4,9 +4,15 @@
 
 目录显示与正文一致的章节号。带 `{.unnumbered}` 或 `{-}` 的标题保留目录项。用 [标题编号规则](syntax.md) 控制单个标题。
 
-`build 报告.md --toc` 在题目与信息行后插入一份可整体更新的 Word TOC 域。默认收录三级章节，可用 `--toc-depth 2` 调整，范围 1～6。目录标题及报告题目不参与。正文引用与目录分别使用独立书签。
+`build 报告.md --toc` 在题目与信息行后插入一个空的 Word 目录域，域代码为 `TOC \o "1-3" \h \z \u`。Word 读取标题和大纲，更新整个目录并重新分页。默认收录三级章节，可用 `--toc-depth 2` 调整，范围 1～6。目录标题及报告题目不参与。正文引用与目录分别使用独立书签。
 
-`--page-cache auto` 优先在 Windows 使用本机 Word 和 pywin32，只读打开当前新生成的临时文档，在分页后写回页码结果。若无法使用，尝试通过 LibreOffice 和 PyMuPDF 解析页码。`--page-cache word` 只用 Word，`libreoffice` 不启动 Word，`off` 跳过页码缓存。W409 时不要声称初次打开有页码。W410 时应复核 Word 与 LibreOffice 分页差异。交付 PDF 始终按 LibreOffice 本次分页解析，不沿用 Word 页码。
+默认 `--page-cache auto` 或 `--page-cache word` 使用 Windows 上的 Word 和 pywin32 更新目录。检查 `page_cache.toc`。
+
+- `word` 表示已从 Word 的临时副本取回目录域结果并核对书签及页码。
+- `pending` 表示域尚未填充，包括指定 `off` 或 Word 不可用的情况。W409 时在 Word 中按 Ctrl+A、F9，选择更新整个目录并保存。此时请从 Markdown 用 `build --toc --pdf` 输出 PDF，不要单独转换空域 DOCX。
+- `compatibility` 仅在显式选用 `--page-cache libreoffice` 时出现。脚本生成兼容目录项，页码由 LibreOffice 测量。未获用户要求时不要切换到此模式。
+
+预览和交付 PDF 使用独立的 LibreOffice 临时副本。即使 PDF 目录完整，也须单独确认 DOCX 的目录状态。
 
 ## 交叉引用
 

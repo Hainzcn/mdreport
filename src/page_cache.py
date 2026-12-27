@@ -1,4 +1,4 @@
-"""Populate generated PAGEREF results without round-tripping the delivery through Office."""
+"""Import native TOC and PAGEREF results without round-tripping the delivery through Office."""
 import hashlib
 import importlib.util
 import json
@@ -12,8 +12,10 @@ from tempfile import NamedTemporaryFile
 from xml.etree import ElementTree as ET
 
 if __package__:
+    from . import publishing
     from . import word_fields as wf
 else:
+    import publishing
     import word_fields as wf
 
 DOCUMENT = "word/document.xml"
@@ -46,7 +48,7 @@ def _signature(xml):
     return hashlib.sha256(xml.encode("utf-8")).hexdigest()
 
 
-def _fill(path, result, pages, engine):
+def _fill(path, result, pages, engine, toc=None):
     required = result.layout["page_targets"]
     if not all(type(pages.get(name)) is int and pages[name] > 0 for name in required):
         raise ValueError("未能确定全部书签的页码")
@@ -60,6 +62,17 @@ def _fill(path, result, pages, engine):
         return wf.field("PAGEREF " + m[2], str(pages[name]))
 
     updated = wf.FIELD.sub(replace, xml)
+    if toc is not None:
+        field = result.layout["toc_field"]
+        if updated.count(field) != 1:
+            raise ValueError("未找到唯一的空目录域")
+        fragment, names = toc
+        for old, new in names.items():
+            if f'w:name="{new}"' in xml or updated.count(f'w:name="{old}"') != 1:
+                raise ValueError("Word 目录书签冲突")
+            updated = updated.replace(f'w:name="{old}"', f'w:name="{new}"', 1)
+        updated = updated.replace(field, fragment, 1)
+        pages = {names.get(k, k): v for k, v in pages.items()}
     ET.fromstring(updated)
     with NamedTemporaryFile(dir=path.parent, suffix=".docx", delete=False) as tmp:
         target = Path(tmp.name)
@@ -95,7 +108,58 @@ def _safe_for_word(path):
     return True
 
 
-def _measure_word(path, names):
+def _word_contents(copy, layout, pages):
+    """Import Word's own cached hyperlinks, nested fields and bookmark names.
+
+    The copy has different style IDs and revision metadata. Do not replace
+    document.xml wholesale: that would also rewrite math, lists and citations.
+    """
+    w = wf.W
+    doc = ET.fromstring(_xml(copy))
+    origins = {}
+    entries = layout["toc"]
+    for p in doc.iter(w + "p"):
+        names = [b.get(w + "name", "") for b in p.iter(w + "bookmarkStart")]
+        for name in names:
+            if name.startswith("mdrToc"):
+                origins[name] = names
+    links = [h for h in doc.iter(w + "hyperlink")
+             if re.fullmatch(r"_Toc\d+", h.get(w + "anchor", ""))]
+    if len(links) != len(entries):
+        raise ValueError(f"Word 目录项数与大纲不符：{len(links)} / {len(entries)}")
+    styles = layout["toc_styles"]
+    depth = layout["toc_depth"]
+    out, mapping = [], {}
+    for i, (link, (level, _, old)) in enumerate(zip(links, entries)):
+        name = link.get(w + "anchor")
+        _, codes, _ = wf.references(link)
+        if (name not in origins.get(old, []) or name in mapping.values() or
+                len(codes) != 1 or codes[0].split()[:2] != ["PAGEREF", name]):
+            raise ValueError("Word 目录与正文书签不匹配")
+        # Keep only portable WordprocessingML. Reject any external relationships.
+        for node in list(link.iter()):
+            for child in list(node):
+                if child.tag == w + "rStyle" or not child.tag.startswith(w):
+                    node.remove(child)
+            if any(a.startswith("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}") for a in node.attrib):
+                raise ValueError("Word 目录含外部关系")
+            node.tag = node.tag.replace(w, "w:")
+            node.attrib = {a.replace(w, "w:"): v for a, v in node.attrib.items()
+                           if (a.startswith(w) and not a.startswith(w + "rsid")) or a.endswith("}space")}
+        native = ET.tostring(link, encoding="unicode")
+        if wf.text(native.split("</w:instrText>")[-1]).strip() != str(pages[old]):
+            raise ValueError("Word 目录缓存页码与正文不符")
+        mapping[old] = name
+        out.append(f'<w:p><w:pPr>{styles[level]}</w:pPr>')
+        if i == 0:
+            out.append(wf.begin(fr'TOC \o "1-{depth}" \h \z \u'))
+        out.extend((native, "</w:p>"))
+    # Word places the closing marker in its own paragraph.
+    out.append(f'<w:p><w:pPr>{styles[1]}</w:pPr>' + wf.END + '</w:p>')
+    return "".join(out), mapping
+
+
+def _measure_word(path, names, update_toc):
     import win32com.client
     app = win32com.client.DispatchEx("Word.Application")
     doc = None
@@ -107,21 +171,31 @@ def _measure_word(path, names):
                                  AddToRecentFiles=False, Visible=False)
         doc.Bookmarks.ShowHidden = True
         doc.Repaginate()
-        # Only page references need to be evaluated. A full TOC rebuild here
-        # would delete the generated TOC bookmarks.
-        if doc.TablesOfContents.Count:
-            doc.TablesOfContents.Item(1).UpdatePageNumbers()
+        if update_toc:
+            if doc.TablesOfContents.Count != 1:
+                raise ValueError("Word 未识别唯一目录域")
+            toc = doc.TablesOfContents.Item(1)
+            toc.Update()
         for item in doc.Fields:
             if item.Code.Text.strip().startswith("PAGEREF "):
                 item.Update()
         doc.Repaginate()
+        if update_toc:
+            toc.UpdatePageNumbers()
+            doc.Repaginate()
+            toc.UpdatePageNumbers()
         doc.Bookmarks.ShowHidden = True
         pages = {}
         for name in set(names):
             loc = doc.Bookmarks.Item(name).Range
             loc.Collapse(1)
             pages[name] = loc.Information(1)  # wdActiveEndAdjustedPageNumber
-        return dict(pages=pages, version=str(app.Version), total=doc.ComputeStatistics(2))
+        info = dict(pages=pages, version=str(app.Version), total=doc.ComputeStatistics(2))
+        if update_toc:
+            info["field"] = next(f.Code.Text.strip() for f in doc.Fields
+                                 if f.Code.Text.strip().startswith("TOC "))
+            doc.SaveAs2(str(path.with_name("word-cache.docx")), FileFormat=12, AddToRecentFiles=False)
+        return info
     finally:
         try:
             if doc is not None:
@@ -133,36 +207,50 @@ def _measure_word(path, names):
 def prepare(path, result):
     xml = _xml(path)
     targets = [m[2].split()[0] for m in wf.FIELD.finditer(xml) if m[1] == "PAGEREF"]
+    mode = result.layout.get("page_cache", "auto")
+    toc = result.layout.get("toc", [])
+    if toc and mode != "libreoffice":
+        targets.extend(anchor for _, _, anchor in toc)
+    if toc:
+        result.trace["toc_headings"] = [label for _, label, _ in toc]
     if not targets:
         return
-    mode = result.layout.get("page_cache", "auto")
     result.cache = dict(status="uncached", count=0, requested=len(targets))
+    if toc:
+        result.cache["toc"] = "compatibility" if mode == "libreoffice" else "pending"
     result.layout.update(page_targets=targets, uncached_xml=_signature(xml))
     if mode in ("word", "auto") and word_available():
         try:
             if not _safe_for_word(path):
                 raise ValueError("含外部资源或不支持的域，已跳过 Word 自动化")
             proc = subprocess.run([sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve()), str(path)],
-                                  input=json.dumps(targets).encode(), capture_output=True, timeout=150,
+                                  input=json.dumps([targets, bool(toc)]).encode(), capture_output=True, timeout=150,
                                   creationflags=subprocess.CREATE_NO_WINDOW)
             if proc.returncode:
                 raise RuntimeError(proc.stderr.decode("utf-8", "replace").strip()[-500:])
             info = json.loads(proc.stdout)
-            _fill(path, result, info.pop("pages"), "Word")
+            pages = info.pop("pages")
+            cache = _word_contents(path.with_name("word-cache.docx"), result.layout, pages) if toc else None
+            _fill(path, result, pages, "Word", cache)
+            if toc:
+                result.cache["toc"] = "word"
             result.trace["word"] = info
             return
-        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        except (OSError, ValueError, RuntimeError, ET.ParseError, zipfile.BadZipFile,
+                KeyError, subprocess.TimeoutExpired) as exc:
             result.trace["word_error"] = str(exc)
     elif mode == "word":
         result.trace["word_error"] = "请在 Windows 安装 Microsoft Word 和 pywin32。"
-    result.layout["cache_from_pdf"] = mode in ("auto", "libreoffice")
+    result.layout["cache_from_pdf"] = mode == "libreoffice" or (mode == "auto" and not toc)
 
 
 def finish(result):
     if not result.cache:
         return
     if result.cache["status"] == "uncached":
-        result.issue("W409", "目录或引用页码未缓存，请在 Word 更新域再交付。可检查 Word、pywin32 或 LibreOffice、PyMuPDF。")
+        message = ("已保留空的 Word 原生目录域。请在 Word 选中目录，按 F9 更新整个目录后保存。"
+                   if result.cache.get("toc") == "pending" else "目录或引用页码未缓存，请在 Word 更新域再交付。")
+        result.issue("W409", message)
     elif result.cache["renderer"] == "LibreOffice":
         result.issue("W410", "页码已按 LibreOffice 分页缓存。用 Word 交付前请复核分页或用 --page-cache word 重建。")
 
@@ -181,13 +269,35 @@ def render_source(result, work):
         xml = _xml(docx)
     except (KeyError, UnicodeError, zipfile.BadZipFile):
         return docx
-    if result.command != "build" and not (re.search(r'w:name="mdr(?:Toc|Bib|Fig|Tab|Eq)[a-f0-9]{20}"', xml)
-                                           or ' REF _Ref' in xml and 'w:name="_refs"' in xml):
+    if result.command != "build" and not (
+            re.search(r'w:name="mdr(?:Toc|Bib|Fig|Tab|Eq)[a-f0-9]{20}"', xml)
+            or (' REF _Ref' in xml and 'w:name="_refs"' in xml)
+            or ('w:name="_Toc' in xml and 'w:anchor="_Toc' in xml and wf.START in xml)):
         return docx
+    if result.cache.get("toc") == "pending":
+        layout = result.layout
+        compat = publishing.writer_contents(layout["toc"], layout["toc_depth"], layout["toc_styles"])
+        xml = xml.replace(layout["toc_field"], compat, 1)
     for depth in range(1, 7):
         marker = wf.begin(f'TOC \\o "1-{depth}" \\h \\z \\u')
         if marker in xml:
-            xml = xml.replace(marker, "", 1).replace(wf.END + wf.END, wf.END, 1)
+            if marker + wf.END in xml:
+                raise ValueError("Word 目录尚未更新，请更新整个目录后保存，或从 Markdown 重新构建 PDF。")
+            xml = xml.replace(marker, "", 1)
+            if wf.END + wf.END in xml:
+                xml = xml.replace(wf.END + wf.END, wf.END, 1)
+            else:
+                def live_page(m):
+                    if not re.fullmatch(r"_Toc\d+", m[1]) or "PAGEREF " not in m[2]:
+                        return m[0]
+                    title = m[2].split("<w:tab", 1)[0].rsplit("<w:r>", 1)[0]
+                    return (f'<w:hyperlink w:anchor="{m[1]}">{title}</w:hyperlink>'
+                            '<w:r><w:tab/></w:r>' + wf.page_field(m[1]))
+                xml = wf.LINK.sub(live_page, xml)
+                xml, removed = re.subn(r'<w:p><w:pPr>(?:(?!</w:pPr>).)*</w:pPr>'
+                                       + re.escape(wf.END) + '</w:p>', '', xml, count=1, flags=re.S)
+                if not removed:
+                    raise ValueError("无法解析目录结束标记，请用 Word 更新目录并重新保存。")
             break
 
     def replace(m):
@@ -234,6 +344,6 @@ def from_pdf(result, pdf):
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(_measure_word(Path(sys.argv[1]), json.load(sys.stdin))))
+        print(json.dumps(_measure_word(Path(sys.argv[1]), *json.load(sys.stdin))))
     except Exception as exc:
         sys.exit(str(exc))

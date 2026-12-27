@@ -27,7 +27,10 @@ def verify_docx(path):
     assert sum(c.startswith("SEQ 图表 ") for c in codes) == 9
     assert sum(c.startswith("SEQ 表格 ") for c in codes) == 7
     assert sum(c.startswith("SEQ 公式 ") for c in codes) == 1
-    cached = [text(m[3]) for m in FIELD.finditer(raw) if m[1] == "PAGEREF"]
+    cached = [h.findall(".//" + W+"t")[-1].text for h in doc.iter(W+"hyperlink")
+              if h.get(W+"anchor", "").startswith("_Toc") and h.find(".//"+W+"instrText") is not None]
+    if not cached:
+        cached = [text(m[3]) for m in FIELD.finditer(raw) if m[1] == "PAGEREF"]
     assert len(cached) == 28 and all(n.isdecimal() for n in cached)
     assert len(list(doc.iter(W+"drawing"))) == 9
     assert len(list(doc.iter(W+"sectPr"))) == 3

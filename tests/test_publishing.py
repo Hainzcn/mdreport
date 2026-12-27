@@ -59,13 +59,13 @@ class Publishing(unittest.TestCase):
         self.assertEqual([i.text.strip() for i in self.doc.iter(W+"instrText") if "TOC " in i.text],
                          [r'TOC \o "1-2" \h \z \u'])
         self.assertEqual(data["features"]["toc_entries"], 3)
-        self.assertTrue(self.text.startswith("目录层级测试目录一、计算方法1.1 数据采集二、实验结果计算方法"))
+        self.assertTrue(self.text.startswith("目录层级测试目录计算方法"))
+        self.assertEqual(data["page_cache"]["toc"], "pending")
         self.assertEqual(self.text.count("数据质量"), 1)
         links = [h.get(W + "anchor") for h in self.doc.iter(W + "hyperlink")]
         fields = [t.text.split()[1] for t in self.doc.iter(W + "instrText") if "PAGEREF" in t.text]
         self.assertEqual(fields, links)
-        self.assertEqual(len(links), 3)
-        self.assertTrue(set(links) <= {b.get(W + "name") for b in self.doc.iter(W + "bookmarkStart")})
+        self.assertEqual(links, [])
         self.assertNotIn("features", self.run_cli("toc.md"))
         self.assertNotIn("PAGEREF", "".join(self.doc.itertext()))
 
@@ -151,12 +151,27 @@ class Publishing(unittest.TestCase):
 
     @unittest.skipUnless(pymupdf and os.environ.get("MDREPORT_RENDER_TESTS") == "1",
                          "Set MDREPORT_RENDER_TESTS=1 for LibreOffice")
+    def test_pdf_preview_does_not_fill_the_word_field(self):
+        data = self.run_cli("toc.md", "--toc-depth", "2", "--page-cache", "off", "--pdf")
+        self.assertEqual(data["page_cache"]["toc"], "pending")
+        self.assertEqual(data["features"]["internal_links"], 0)
+        self.assertEqual(self.text.count("计算方法"), 1)
+        self.assertEqual([t.text.strip() for t in self.doc.iter(W+"instrText")], [r'TOC \o "1-2" \h \z \u'])
+        with pymupdf.open(data["pdf"]) as pdf:
+            text = "".join(page.get_text() for page in pdf)
+            self.assertEqual(text.count("计算方法"), 2)
+            self.assertEqual(text.count("数据质量"), 1)
+            self.assertGreaterEqual(len(pdf[0].get_links()), 3)
+
+    @unittest.skipUnless(pymupdf and os.environ.get("MDREPORT_RENDER_TESTS") == "1",
+                         "Set MDREPORT_RENDER_TESTS=1 for LibreOffice")
     def test_combined_pdf(self):
         data = self.run_cli("publishing.md", "--toc", "--page-cache", "libreoffice", "--bibliography", "sources.bib",
                             "--profile", "academic", "--review", "--pdf")
         self.assertEqual(data["features"], dict(toc_entries=9, internal_links=14, bibliography_entries=1, sections=3))
         self.assertEqual(data["counts"]["equations"], 6)
         self.assertEqual(data["page_cache"]["count"], 9)
+        self.assertEqual(data["page_cache"]["toc"], "compatibility")
         self.assertEqual(data["review"]["flagged_pages"], [])
         with pymupdf.open(data["pdf"]) as doc:
             self.assertEqual([p.rect.width > p.rect.height for p in doc], [False, True, False])

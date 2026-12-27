@@ -39,7 +39,7 @@
 | W402 | 页数读取失败，打开本次 PDF 核实。 |
 | W403 / W404 | 运行 `python -m pip install -U pymupdf`，检查预览目录写入权限。PDF 交付与预览分别判断。 |
 | W405 | 指定的高清页超出了实际页数，按当前总览调整 `--review-pages`。 |
-| W409 | 页码未缓存。请检查 Microsoft Word 和 pywin32，或改用 LibreOffice 与 PyMuPDF。在 Word 更新域及目录并保存后重新打开核对。 |
+| W409 | 页码未缓存。若 `page_cache.toc` 为 `pending`，目录只有空域。请在 Word 中按 Ctrl+A、F9，更新整个目录并保存后重新打开核对。 |
 | W410 | 缓存来自 LibreOffice，Word 分页可能不同。交付 Word 时优先使用 `--page-cache word`。 |
 
 同一页可能有多条诊断。`review.flagged_pages` 列出所有红底页码，`review.details[].codes` 给出每张高清图关联的警告。单独请求的正常高清页仍为绿色数字。多栏、装饰图形、特殊页眉页脚和无法提取的文字会影响判断。

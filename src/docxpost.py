@@ -888,7 +888,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
     numbers.write(parts, [heading_ids.get(i) or book.sid(f"heading {i}") for i in (1, 2, 3)])
     fields.lists(parts, out_blocks, ordinary_ids)
     stats.update(numbered_headings=numbers.numbered, migrated_heading_numbers=numbers.migrated)
-    toc = publishing.contents(toc_entries, first_width, toc_depth, parts, book) if toc_depth else ""
+    toc = publishing.contents(toc_entries, first_width, toc_depth, parts, book, layout) if toc_depth else ""
     layout["toc"] = toc_entries
     stats["toc_entries"] = len(toc_entries)
     buf, pos = [toc] if toc_after == -1 else [], 0

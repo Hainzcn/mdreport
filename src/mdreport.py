@@ -561,7 +561,7 @@ def page_numbers(value):
 
 def main():
     ap = argparse.ArgumentParser(prog="mdreport", description="Markdown → Word 报告导出")
-    ap.add_argument("--version", action="version", version="%(prog)s 2.3.0")
+    ap.add_argument("--version", action="version", version="%(prog)s 2.3.1")
     ap.add_argument("command", choices=["build", "check", "pdf", "styles", "doctor", "profiles", "import-template"])
     ap.add_argument("target", nargs="?", help="build/check 传 md；pdf 传 docx；styles 可传模板")
     ap.add_argument("-o", "--output", help="输出 docx 路径")
@@ -574,7 +574,7 @@ def main():
     ap.add_argument("--toc", action="store_true", help="生成可跳转目录，默认显示三级章节")
     ap.add_argument("--toc-depth", type=int, choices=range(1, 7), help="指定目录层级，自动启用目录")
     ap.add_argument("--page-cache", choices=("auto", "word", "libreoffice", "off"),
-                    help="目录及页码域缓存，默认优先 Word，失败时按 LibreOffice 分页")
+                    help="原生目录默认由 Word 更新，失败时保留空域；libreoffice 显式启用兼容目录缓存")
     ap.add_argument("--check-captions", action="store_true", help="检查相邻重复题注、重号、乱序和缺号")
     ap.add_argument("--check-placeholders", action="store_true", help="统计待填项及附图占位")
     ap.add_argument("--preflight", action="store_true", help="交付前同时检查题注和占位")

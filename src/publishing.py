@@ -107,14 +107,27 @@ def section_break(out, start, end, current):
     out.append((start, end, "section", xml))
 
 
-def contents(entries, width, depth, parts, book):
-    """Nested page references are the initial result of one updatable TOC field."""
+def contents(entries, width, depth, parts, book, layout):
+    """Start with a single, empty native field. Word creates its result."""
     if not entries:
         raise BuildError("E108", "目录没有可列的章节，请添加二级标题或调整 --toc-depth。")
-    out = ['<w:p><w:pPr><w:keepNext/><w:spacing w:before="180" w:after="120"/>'
-           '<w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="28"/></w:rPr>'
-           '<w:t>目录</w:t></w:r></w:p>']
+    heading = ('<w:p><w:pPr><w:keepNext/><w:spacing w:before="180" w:after="120"/>'
+               '<w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="28"/></w:rPr>'
+               '<w:t>目录</w:t></w:r></w:p>')
     styles = word_fields.toc_styles(parts, book, depth, width)
+    layout["toc_styles"] = styles
+    if layout.get("page_cache") == "libreoffice":
+        field = writer_contents(entries, depth, styles)
+    else:
+        code = fr'TOC \o "1-{depth}" \h \z \u'
+        field = f'<w:p><w:pPr>{styles[1]}</w:pPr>' + word_fields.field(code, "") + '</w:p>'
+    layout["toc_field"] = field
+    return heading + field
+
+
+def writer_contents(entries, depth, styles):
+    """Compatibility input for Writer, which doesn't update a blank TOC on PDF export."""
+    out = []
     for index, (level, title, anchor) in enumerate(entries):
         title = html.escape(title)
         out.append(f'<w:p><w:pPr>{styles[level]}</w:pPr>')

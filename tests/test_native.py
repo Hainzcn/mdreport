@@ -61,7 +61,8 @@ class Native(unittest.TestCase):
         links, codes, bad = references(doc)
         self.assertFalse(bad)
         self.assertEqual(sum(c.startswith("TOC ") for c in codes), 1)
-        self.assertEqual(sum(c.startswith("PAGEREF ") for c in codes), data["features"]["toc_entries"] + 1)
+        self.assertEqual(data["page_cache"]["toc"], "pending")
+        self.assertEqual(sum(c.startswith("PAGEREF ") for c in codes), 1)  # body page reference only
         self.assertEqual([c.split()[1] for c in codes if c.startswith("SEQ ")], ["图表", "表格", "公式"])
         refs = [c for c in codes if c.startswith("REF _Ref")]
         self.assertEqual(len(refs), 13)
@@ -71,7 +72,7 @@ class Native(unittest.TestCase):
         self.assertEqual(sum(c.startswith("REF mdrTab") for c in codes), 2)
         self.assertIn(r"REF _target \w \h", codes)
         self.assertIn(r"REF _target \h", codes)
-        self.assertTrue(all(name.startswith("mdrToc") for name in links[:-1]))
+        self.assertFalse(any(name.startswith(("mdrToc", "_Toc")) for name in links))
         self.assertIn("指定文字", [label(p) for p in doc.iter(W+"hyperlink")])
         self.assertEqual(sum(c.startswith("REF mdrEq") for c in codes), 1)
         self.assertEqual(data["features"]["bibliography_entries"], 12)
@@ -115,7 +116,7 @@ class Native(unittest.TestCase):
         self.assertIn("[2, 3]", label(doc))
         self.assertEqual(sum(label(p).startswith("Example Author") for p in paras), 12)
         self.assertEqual(len(doc.findall(".//{*}oMath")), 1)
-        self.assertEqual(len(links), data["features"]["toc_entries"] + 1)
+        self.assertEqual(len(links), 1)
 
     def test_word_target_deleted(self):
         original = cli(self.md, *OPTIONS, "--page-cache", "off")["docx"]
@@ -151,6 +152,15 @@ class Native(unittest.TestCase):
         import win32com.client
         data = cli(self.md, *OPTIONS, "--page-cache", "word")
         self.assertEqual(data["page_cache"].get("renderer"), "Word", data["diagnostics"])
+        self.assertEqual(data["page_cache"]["toc"], "word")
+        with ZipFile(data["docx"]) as z:
+            doc_xml = ET.fromstring(z.read("word/document.xml"))
+        links, codes, missing = references(doc_xml)
+        self.assertFalse(missing)
+        targets = [n for n in links if re.fullmatch(r"_Toc\d+", n)]
+        self.assertEqual(len(targets), data["features"]["toc_entries"])
+        self.assertEqual([c.split()[1] for c in codes if c.startswith("PAGEREF _Toc")], targets)
+        self.assertIn(r'TOC \o "1-3" \h \z \u', codes)
         original = Path(data["docx"])
         path = self.root / "edit.docx"
         shutil.copyfile(original, path)

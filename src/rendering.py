@@ -141,7 +141,7 @@ def render(result, executable, deliver_pdf, requested):
                 target = result.docx.with_suffix(".pdf")
                 os.replace(fresh, target)
                 result.pdf = target
-    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
         if not (reviewing or deliver_pdf):
             result.trace["page_cache_error"] = str(exc)
             return 0
