@@ -85,7 +85,7 @@ class Publishing(unittest.TestCase):
         self.assertEqual(data["features"]["bibliography_entries"], 1)
         self.assertIn("参考文献", self.text)
         self.assertIn("Motion Data for a Typesetting Test", self.text)
-        self.assertTrue(any("REF mdrBib" in t.text for t in self.doc.iter(W+"instrText")))
+        self.assertTrue(any("REF _Ref" in t.text for t in self.doc.iter(W+"instrText")))
         self.assertNotIn("@demo", self.text)
         self.assertEqual(data["features"]["internal_links"], 1)
 

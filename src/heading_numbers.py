@@ -134,21 +134,45 @@ class HeadingNumbers:
         self.numbered += 1
         return _set_number(p, self.num_id, i), label + bare
 
-    def write(self, parts):
+    def write(self, parts, style_ids):
         if not self.numbered:
             return
         if "</w:numbering>" not in self.xml:
             raise BuildError("E301", "文档缺少 Word 编号定义，请核对模板。")
         abstract_id = _new_id(self.xml, "abstractNumId")
+        # Word needs both links: each level identifies its paragraph style and
+        # each style identifies the concrete list. Keep numId=0 on exceptions.
+        styles = parts["word/styles.xml"].decode("utf-8")
+        linked = {sid: level for level, sid in enumerate(style_ids) if sid}
+        if len(linked) != sum(bool(sid) for sid in style_ids):
+            raise BuildError("E201", "同一个 Word 样式不能链接到多个标题编号级别，请分别指定标题一、二、三。")
+
+        def bind(match):
+            style = match[0]
+            if match[1] not in linked:
+                return style
+            num = (f'<w:numPr><w:ilvl w:val="{linked[match[1]]}"/>'
+                   f'<w:numId w:val="{self.num_id}"/></w:numPr>')
+            style = re.sub(r'<w:numPr\b(?:[^>]*/>|[^>]*>.*?</w:numPr>)', '', style, flags=re.S)
+            if '<w:pPr>' not in style:
+                if re.search(r'<w:pPr\s*/>', style):
+                    return re.sub(r'<w:pPr\s*/>', f'<w:pPr>{num}</w:pPr>', style, count=1)
+                return re.sub(r'(?=<w:rPr\b|</w:style>)', f'<w:pPr>{num}</w:pPr>', style, count=1)
+            return re.sub(r'<w:pPr>(?:\s*<w:(?:pStyle|keepNext|keepLines|pageBreakBefore|framePr|widowControl)\b[^>]*/>)*',
+                          lambda m: m[0] + num, style, count=1)
+
+        styles = re.sub(r'<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>.*?</w:style>', bind, styles, flags=re.S)
+        parts["word/styles.xml"] = styles.encode("utf-8")
         levels = []
         for i, pattern in enumerate(("%1、", "%1.%2", "%1.%2.%3")):
             fmt = "decimal" if i else "chineseCounting"
             # Legal numbering forces referenced parent levels into Arabic digits.
             legal = '<w:isLgl />' if i else ""
             suffix = "space" if i else "nothing"
+            link = f'<w:pStyle w:val="{style_ids[i]}"/>' if style_ids[i] else ""
             levels.append(
                 f'<w:lvl w:ilvl="{i}"><w:start w:val="1" /><w:numFmt w:val="{fmt}" />'
-                f'{legal}<w:suff w:val="{suffix}" /><w:lvlText w:val="{pattern}" />'
+                f'{link}{legal}<w:suff w:val="{suffix}" /><w:lvlText w:val="{pattern}" />'
                 '<w:lvlJc w:val="left" /><w:pPr><w:ind w:left="0" w:hanging="0" /></w:pPr></w:lvl>')
         abstract = (f'<w:abstractNum w:abstractNumId="{abstract_id}">'
                     '<w:multiLevelType w:val="multilevel" />' + "".join(levels) + '</w:abstractNum>')

@@ -2,11 +2,11 @@
 
 ## 按名称选择
 
-默认 `default` 适合一般报告。`academic` 使用 12 磅宋体正文、1.5 倍行距、四边各 2.54 cm 的页边距，代码为 10 磅、关闭语法高亮。两者均为随包示例，不代表特定单位的要求。
+默认 `default` 保留紧凑正文，11 磅、单倍行距。`academic` 使用 12 磅宋体正文、1.5 倍行距、四边各 2.54 cm 的页边距，代码为 10 磅、关闭语法高亮。两者均为随包示例，不代表特定单位的要求。
 
 ~~~powershell
 python "./scripts/mdreport.py" profiles --project "D:/项目"
-python "./scripts/mdreport.py" build "D:/项目/报告.md" --profile academic
+python "./scripts/mdreport.py" build "D:/项目/报告.md" --profile default
 ~~~
 
 ## 首次导入
@@ -28,12 +28,12 @@ python "./scripts/mdreport.py" build "D:/项目/报告.md" --profile 校内 --ag
 显式 `--profile` 支持 YAML 路径。`extends` 可用 `default`、`academic` 或另一个 YAML 的相对路径。继承链不能成环。命令行相对路径基于调用目录，模板文件和父配置路径相对定义它们的 YAML 定位。横向页需要 19.5 cm 的图片时，Markdown 指定 `width=19.5cm`，项目配置只需覆盖图宽上限。
 
 ~~~yaml
-extends: academic
+extends: default
 figure:
   max_width_cm: 19.5
 ~~~
 
-表格只保留内部横线。`table.header_border.sz` 默认 8，`table.row_border.sz` 默认 4，单位为八分之一磅。行间线可设为 `row_border: {val: none}`。普通列表左侧缩进 1 字符、首行缩进 1 字符。文献列表采用独立悬挂缩进。
+默认使用三线表。`table.outer_border.sz` 为 12（顶线和底线各 1.5 磅），`table.header_border.sz` 为 6（表头下 0.75 磅）。不画竖线和数据行分隔线。旧项目可设 `table.borders: none` 使用内部横线模式，再用 `table.row_border` 调整行间线。普通列表左侧缩进 1 字符、首行缩进 1 字符。文献列表采用独立悬挂缩进。
 
 已有参考文档时，将默认配置复制到项目并修改 reference.file。若只有样板，在项目内指定两个不同路径。
 
@@ -50,7 +50,7 @@ python "./scripts/mdreport.py" styles --profile "D:/项目/profile.yaml"
 python "./scripts/mdreport.py" build "D:/项目/报告.md" --profile "D:/项目/profile.yaml"
 ~~~
 
-styles 按名称列出匹配情况。重点核对 Title、heading 1、Body Text、Image Caption、Table Caption 和 Table。styles.shift_headings 控制章节升一级，figure.max_width_cm 限制图宽，table.layout 默认 fixed。抽取会移除正文和图片，含图页眉、复杂分节或批注的样板需单独核验。分发前检查文档属性、页脚和其他保留内容。
+styles 按名称列出匹配情况。重点核对 Title、heading 1、Body Text、Caption 和 Table，导入模板可另映射图题和表题。styles.shift_headings 控制章节升一级，figure.max_width_cm 限制图宽，table.layout 默认 fixed。抽取会移除正文和图片，含图页眉、复杂分节或批注的样板需单独核验。分发前检查文档属性、页脚和其他保留内容。
 
 ## 标题编号
 

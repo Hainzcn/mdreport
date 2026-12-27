@@ -181,7 +181,8 @@ def render_source(result, work):
         xml = _xml(docx)
     except (KeyError, UnicodeError, zipfile.BadZipFile):
         return docx
-    if result.command != "build" and not re.search(r'w:name="mdr(?:Toc|Bib|Fig|Tab|Eq)[a-f0-9]{20}"', xml):
+    if result.command != "build" and not (re.search(r'w:name="mdr(?:Toc|Bib|Fig|Tab|Eq)[a-f0-9]{20}"', xml)
+                                           or ' REF _Ref' in xml and 'w:name="_refs"' in xml):
         return docx
     for depth in range(1, 7):
         marker = wf.begin(f'TOC \\o "1-{depth}" \\h \\z \\u')

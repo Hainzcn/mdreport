@@ -62,8 +62,11 @@ class Native(unittest.TestCase):
         self.assertFalse(bad)
         self.assertEqual(sum(c.startswith("TOC ") for c in codes), 1)
         self.assertEqual(sum(c.startswith("PAGEREF ") for c in codes), data["features"]["toc_entries"] + 1)
-        self.assertEqual([c.split()[1] for c in codes if c.startswith("SEQ ")], ["图", "表", "公式"])
-        self.assertEqual(sum(c.startswith("REF mdrBib") for c in codes), 13)
+        self.assertEqual([c.split()[1] for c in codes if c.startswith("SEQ ")], ["图表", "表格", "公式"])
+        refs = [c for c in codes if c.startswith("REF _Ref")]
+        self.assertEqual(len(refs), 13)
+        self.assertEqual(sum(bool(re.fullmatch(r"REF _Ref\d+ \\r \\h", c)) for c in refs), 2)
+        self.assertTrue(all(re.fullmatch(r"REF _Ref\d+ \\r (?:\\# 0 )?\\h", c) for c in refs))
         self.assertEqual(sum(c.startswith("REF mdrFig") for c in codes), 2)
         self.assertEqual(sum(c.startswith("REF mdrTab") for c in codes), 2)
         self.assertIn(r"REF _target \w \h", codes)
@@ -74,6 +77,19 @@ class Native(unittest.TestCase):
         self.assertEqual(data["features"]["bibliography_entries"], 12)
         body = doc.find(W+"body")
         paras = body.findall(W+"p")
+        by_name = {s.find(W+"name").get(W+"val"): s for s in styles.iter(W+"style")
+                   if s.find(W+"name") is not None}
+        for prefix in ("图 1", "表 1"):
+            cap = next(p for p in paras if label(p).startswith(prefix))
+            self.assertEqual(cap.find(".//"+W+"pStyle").get(W+"val"), by_name["caption"].get(W+"styleId"))
+        for i in range(3):
+            style = by_name[f"heading {i+1}"]
+            num = style.find(".//"+W+"numPr")
+            self.assertEqual(num.find(W+"ilvl").get(W+"val"), str(i))
+            nid = num.find(W+"numId").get(W+"val")
+            link = numbering.find(f"{W}num[@{W}numId='{nid}']/{W}abstractNumId").get(W+"val")
+            lvl = numbering.find(f"{W}abstractNum[@{W}abstractNumId='{link}']/{W}lvl[@{W}ilvl='{i}']")
+            self.assertEqual(lvl.find(W+"pStyle").get(W+"val"), style.get(W+"styleId"))
         self.assertEqual(len(paras[0].findall(".//"+W+"br")), 1)
         self.assertEqual(paras[0].find(".//"+W+"jc").get(W+"val"), "center")
         self.assertIn("toc 2", [n.get(W+"val") for n in styles.iter(W+"name")])
@@ -190,7 +206,16 @@ class Native(unittest.TestCase):
             self.assertEqual(doc.TablesOfContents.Count, 1)
             self.assertIn("1.2", assert_pages())
             self.assertEqual(values("REF mdrFig"), ["图 1"]*2)
-            self.assertEqual(values("REF mdrBib")[:4], ["1","2","3","1"])
+            self.assertEqual(values("REF _Ref")[:4], ["[1]","2","3","[1]"])
+            self.assertEqual(para("摘要").Range.ListFormat.ListString, "")
+            for i in range(1, 4):
+                style = doc.Styles.Item(-1-i)
+                self.assertEqual(style.ListLevelNumber, i)
+                self.assertEqual(style.ListTemplate.ListLevels.Item(i).LinkedStyle, style.NameLocal)
+            self.assertTrue(any("Example Author 01" in row for row in doc.GetCrossReferenceItems(0)))
+            for category, prefix in (("图表", "图 1"), ("表格", "表 1")):
+                self.assertTrue(doc.GetCrossReferenceItems(category)[0].startswith(prefix))
+                self.assertEqual(para(prefix).Style.NameLocal, doc.Styles.Item(-35).NameLocal)
             self.assertIn("[2, 3]", doc.Content.Text)
             for prefix in ("测试项目", "计数起点", "第十步"):
                 p = para(prefix)
@@ -208,14 +233,14 @@ class Native(unittest.TestCase):
             added.Range.InsertBefore("附加文献")
             self.assertEqual(added.Range.ListFormat.ListString, "[2]")
             doc.Fields.Update()
-            self.assertEqual(values("REF mdrBib")[-1], "13")
+            self.assertEqual(values("REF _Ref")[-1], "13")
             para("附加文献").Range.Delete()
             doc.Fields.Update()
-            self.assertEqual(values("REF mdrBib")[-1], "12")
-            for prefix, seq in (("备用插图", "图"), ("备用表格", "表")):
+            self.assertEqual(values("REF _Ref")[-1], "12")
+            for prefix, category in (("备用插图", -1), ("备用表格", -2)):
                 r = para(prefix).Range.Duplicate
                 r.Collapse(1)
-                doc.Fields.Add(r, -1, "SEQ " + seq + r" \* ARABIC", False)
+                r.InsertCaption(Label=category, Title=" 测试", Position=1)
             # Rename inside the range, keeping the actual Word bookmark intact.
             r = para("目标章节").Range
             doc.Range(r.Start+2, r.Start+2).InsertAfter("更新")
@@ -237,10 +262,10 @@ class Native(unittest.TestCase):
             self.assertEqual(values("REF mdrFig"), ["图 2"]*2)
             self.assertEqual(values("REF mdrTab"), ["表 2"]*2)
             self.assertEqual(values("REF _target")[:2], ["目标更新章节", "1.1"])
-            self.assertEqual(values("REF mdrBib")[:4], ["1","3","2","1"],
+            self.assertEqual(values("REF _Ref")[:4], ["[1]","3","2","[1]"],
                              [(p.Range.Text[:20], p.Range.ListFormat.ListString) for p in doc.ListParagraphs
                               if p.Range.Text.startswith("Example Author")])
-            self.assertEqual(values("REF mdrBib")[-1], "12")
+            self.assertEqual(values("REF _Ref")[-1], "12")
             self.assertIn("[3, 2]", doc.Content.Text)
             for i in (1, 10, 12):
                 self.assertEqual(para(f"Example Author {i:02}").Range.ListFormat.ListString, f"[{i}]")

@@ -87,7 +87,7 @@ def load_profile(path: Path, parents=()) -> dict:
         if role in st and (not isinstance(st[role], str) or not st[role].strip()):
             raise BuildError("E201", f"styles.{role} 请填写 Word 样式名。")
     tb = raw.get("table", {})
-    for name in ("header_border", "row_border"):
+    for name in ("header_border", "row_border", "outer_border"):
         spec = tb.get(name, {})
         if (not isinstance(spec, dict) or spec.get("val", "single") not in ("none", "nil", "single", "double", "dotted", "dashed")
                 or type(spec.get("sz", 4)) is not int or not 0 <= spec.get("sz", 4) <= 96
@@ -126,8 +126,8 @@ def load_profile(path: Path, parents=()) -> dict:
         "title_style": st.get("title", "Title"),
         "body_style": st.get("body", "Body Text"),
         "body_from": st.get("body_from", ["Body Text", "First Paragraph", "Compact"]),
-        "table_caption_style": st.get("table_caption", "Table Caption"),
-        "figure_caption_style": st.get("figure_caption", "Image Caption"),
+        "table_caption_style": st.get("table_caption", "Caption"),
+        "figure_caption_style": st.get("figure_caption", "Caption"),
         "code_style": st.get("code", "Source Code"),
         "heading_styles": {i: st[f"heading{i}"] for i in range(1, 7) if f"heading{i}" in st},
         "table_style": st.get("table", "Table"),
@@ -561,7 +561,7 @@ def page_numbers(value):
 
 def main():
     ap = argparse.ArgumentParser(prog="mdreport", description="Markdown → Word 报告导出")
-    ap.add_argument("--version", action="version", version="%(prog)s 2.2.0")
+    ap.add_argument("--version", action="version", version="%(prog)s 2.3.0")
     ap.add_argument("command", choices=["build", "check", "pdf", "styles", "doctor", "profiles", "import-template"])
     ap.add_argument("target", nargs="?", help="build/check 传 md；pdf 传 docx；styles 可传模板")
     ap.add_argument("-o", "--output", help="输出 docx 路径")

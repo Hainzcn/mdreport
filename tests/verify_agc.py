@@ -22,10 +22,10 @@ def verify_docx(path):
     links, codes, missing = references(doc)
     assert not missing, missing
     assert sum(c.startswith("TOC ") for c in codes) == 1
-    assert sum(c.startswith("REF mdrBib") for c in codes) == 8
+    assert sum(c.startswith("REF _Ref") for c in codes) == 8
     assert sum(c.startswith("REF mdrFig") for c in codes) >= 9
-    assert sum(c.startswith("SEQ 图 ") for c in codes) == 9
-    assert sum(c.startswith("SEQ 表 ") for c in codes) == 7
+    assert sum(c.startswith("SEQ 图表 ") for c in codes) == 9
+    assert sum(c.startswith("SEQ 表格 ") for c in codes) == 7
     assert sum(c.startswith("SEQ 公式 ") for c in codes) == 1
     cached = [text(m[3]) for m in FIELD.finditer(raw) if m[1] == "PAGEREF"]
     assert len(cached) == 28 and all(n.isdecimal() for n in cached)
@@ -35,12 +35,12 @@ def verify_docx(path):
     assert len(list(doc.iter(W+"tbl"))) == 7
     for table in doc.iter(W+"tbl"):
         borders = table.find(".//"+W+"tblBorders")
-        assert borders.find(W+"insideH").get(W+"sz") == "4"
+        assert all(borders.find(W+edge).get(W+"sz") == "12" for edge in ("top", "bottom"))
         assert all(borders.find(W+edge).get(W+"val") in ("none", "nil") for edge in
-                   ("left","right","bottom","top","insideV"))
+                   ("left","right","insideH","insideV"))
         first, *rows = table.findall(W+"tr")
         assert first.find(".//"+W+"tblHeader") is not None
-        assert all(c.find(".//"+W+"bottom").get(W+"sz") == "8" for c in first.findall(W+"tc"))
+        assert all(c.find(".//"+W+"bottom").get(W+"sz") == "6" for c in first.findall(W+"tc"))
         assert all(r.find(".//"+W+"tcBorders") is None for r in rows)
     bib_style = next(s.get(W+"styleId") for s in styles.iter(W+"style")
                      if s.find(W+"name") is not None and s.find(W+"name").get(W+"val") == "Bibliography")
@@ -58,6 +58,22 @@ def verify_docx(path):
     print(f"DOCX: {len(cached)} cached TOC pages, {sum(c.startswith('REF ') for c in codes)} REF, "
           f"{sum(c.startswith('SEQ ') for c in codes)} SEQ, {len(bib)} numbered entries, all 7 tables OK")
     return list(map(int, cached))
+
+
+def link_text(page, rect):
+    # Word's link box can touch neighboring Chinese glyphs. Include only
+    # characters whose centers are within the clickable area.
+    blocks = page.get_text("rawdict", flags=pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES,
+                           clip=rect + (-12, -12, 12, 12))["blocks"]
+    chars = []
+    for block in blocks:
+        for line in block.get("lines", []):
+            for span in line["spans"]:
+                for char in span["chars"]:
+                    x0, y0, x1, y1 = char["bbox"]
+                    if pymupdf.Point((x0+x1)/2, (y0+y1)/2) in rect:
+                        chars.append(char["c"])
+    return "".join(chars).strip()
 
 
 def verify_pdf(path, cached=None):
@@ -87,13 +103,13 @@ def verify_pdf(path, cached=None):
                     continue
                 n = link["page"]
                 assert 0 <= n < len(doc)
-                if n == len(doc)-1 and pg.number and link.get("to"):
-                    label = pg.get_textbox(link["from"]).strip()
+                # The reference list begins at the last TOC entry and may span pages.
+                if n >= toc[-1]-1 and pg.number and link.get("to"):
+                    label = link_text(pg, link["from"])
                     if m := re.fullmatch(r"\[?([1-6])[\],]?", label):
                         rects = doc[n].search_for("[" + m[1] + "]")
-                        if rects:
-                            assert abs(rects[0].y0-link["to"].y)<12, (label, link["to"], rects[0])
-                            targets.append(int(m[1]))
+                        assert any(abs(r.y0-link["to"].y)<12 for r in rects), (label, link["to"], rects)
+                        targets.append(int(m[1]))
         assert sorted(targets)==[1,2,3,4,4,5,6,6], targets
         print(f"{path.name}: {len(doc)} pages, landscape {landscape}, image {width:.2f} cm, "
               f"{len(toc)} TOC entries, {len(targets)} citation destinations OK")

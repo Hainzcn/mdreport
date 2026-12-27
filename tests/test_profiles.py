@@ -56,6 +56,27 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(proc.returncode, status, proc.stdout + proc.stderr)
         return json.loads(proc.stdout)
 
+    def test_default_and_width_override_keep_compact_body(self):
+        profile = self.work / "wide.yaml"
+        profile.write_text("extends: default\nfigure: {max_width_cm: 19.5}\n", encoding="utf8")
+        for args in ((), ("--profile", profile)):
+            data = self.cli("build", self.md, *args)
+            with ZipFile(data["docx"]) as z:
+                doc = ET.fromstring(z.read("word/document.xml"))
+                styles = ET.fromstring(z.read("word/styles.xml"))
+            p = next(p for p in doc.iter(W+"p") if "核对正文。" in "".join(p.itertext()))
+            by_id = {s.get(W+"styleId"): s for s in styles.iter(W+"style")}
+            body = by_id[p.find(".//"+W+"pStyle").get(W+"val")]
+            self.assertEqual(body.find(W+"name").get(W+"val"), "Body Text")
+            normal = by_id[body.find(W+"basedOn").get(W+"val")]
+            self.assertEqual(normal.find(".//"+W+"sz").get(W+"val"), "22")
+            for node in (p, body, normal):
+                for spacing in node.iter(W+"spacing"):
+                    self.assertEqual(spacing.get(W+"lineRule", "auto"), "auto")
+                    self.assertEqual(spacing.get(W+"line", "240"), "240")
+            for node in (p, body):
+                self.assertTrue(all(s.get(W+"val") == "22" for s in node.iter(W+"sz")))
+
     def test_profiles_and_academic(self):
         available = self.cli("profiles")["profiles"]
         self.assertEqual(set(available), {"default", "academic"})

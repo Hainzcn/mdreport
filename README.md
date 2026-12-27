@@ -7,8 +7,8 @@ Markdown 报告导出工具。将 Markdown 源文件转换为 Word 文档，按�
 工具以 pandoc 为转换内核，在此基础上增加一层文档结构后处理，解决三件事：
 
 1. **版式与内容分离。** 正文字体、字号、页边距、页脚来自参考文档。代码样式、图片上限和表格规则由配置控制。
-2. **语义样式而非直接格式。** 标题、正文、题注、表格分别落到模板中对应的语义样式上（`heading N`、`Body Text`、`Table Caption` 等），便于将正文粘贴进其他文档后由目标模板重新适配。
-3. **中文报告的表格规范。** 表头加粗，标题行下方使用 1 磅横线，正文行间使用 0.5 磅横线。去掉外框与竖线，根据正文和单元格内公式的宽度分配列宽。
+2. **语义样式而非直接格式。** 标题、正文、题注、表格分别落到模板中对应的语义样式上（`heading N`、`Body Text`、`Caption` 等），便于将正文粘贴进其他文档后由目标模板重新适配。
+3. **中文报告的表格规范。** 默认采用三线表，顶线和底线各 1.5 磅，表头下方 0.75 磅。根据正文和单元格内公式的宽度分配列宽。
 
 处理流程：
 
@@ -210,10 +210,12 @@ build 会先执行源文件检查。缺图、标题跳级、表格列数错误�
 | `####` | heading 3（标题 3） | 如 2.2.1，切换上级后从 1 开始 |
 | 正文段落 | Body Text（正文文本） | 由 First Paragraph / Compact / Text Body 归位；保留首行缩进 |
 | 列表项 | Body Text + 原生编号 | 左侧和首行各缩进 1 字符，嵌套层级相对缩进 |
-| `表 N　…` | Table Caption（表题） | 放在表格上方，随首行分页 |
-| 图片 | Captioned Figure + Image Caption | 居中，限制版心宽高，预留紧邻标题与图题的空间，图片跟随下方图题 |
-| 表格 | Table | 表头下 1 pt、数据行间 0.5 pt 横线，跨页重复表头。普通行避免拆分，过高行允许跨页。小表尽量同页 |
+| `表 N　…` | Caption（表题） | 放在表格上方，随首行分页 |
+| 图片 | Captioned Figure + Caption | 居中，限制版心宽高，预留紧邻标题与图题的空间，图片跟随下方图题 |
+| 表格 | Table | 三线表，无竖线和数据行分隔线，跨页重复表头。普通行避免拆分，过高行允许跨页。小表尽量同页 |
 | 代码块 | Source Code | 保留缩进、换行与语法标识，短块尽量同页，长块允许跨页 |
+
+标题 1～3 与多级列表双向关联。常规图题、表题使用内置题注样式和简体中文 Word 的“图表”“表格”序列。单条数字引文的方括号和数字都在同一个编号项交叉引用域中。
 
 标题、图片段和表题使用 Word 原生 `keepNext`，题注和短代码块使用 `keepLines`。代码允许长标识符在字符间折行，不向源代码插入额外字符。参见 [Microsoft 的 WordWrap 属性说明](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.wordwrap?view=openxml-3.0.1)。显式分页和复杂模板仍需用渲染结果复核。
 
@@ -235,8 +237,8 @@ styles:
   title: Title              # 文档题目样式
   body: Body Text           # 正文样式
   body_from: [Body Text, First Paragraph, Compact, Text Body]
-  table_caption: Table Caption
-  figure_caption: Image Caption
+  table_caption: Caption
+  figure_caption: Caption
   code: Source Code
   shift_headings: true      # true：heading N → heading N-1
   title_from_first_h1: true # true：首个 # 视为文档题目
@@ -251,8 +253,9 @@ numbering:
 table:
   width_pct: 5000           # 5000 = 100%，即“根据窗口自动调整”
   layout: fixed             # fixed：使用本工具计算的列宽；autofit：交由排版软件重算
-  borders: none             # none：不写外框与竖线
-  header_border: {val: single, sz: 8, color: "000000"}
+  borders: three_line       # none 可恢复旧版内部横线模式
+  outer_border: {val: single, sz: 12, color: "000000"}
+  header_border: {val: single, sz: 6, color: "000000"}
   row_border: {val: single, sz: 4, color: "000000"}
   cell_style: Body Text
   cell_indent_zero: true    # 单元格首行不缩进
@@ -289,7 +292,7 @@ checks:
 
 ## 模板管理
 
-随包提供通用模板 `default` 和学术模板 `academic`。后者使用 12 磅宋体正文、1.5 倍行距和四边各 2.54 cm 的页边距。输入已有样板时，先预览识别结果，核对后再保存到项目。
+随包提供通用模板 `default` 和学术模板 `academic`。默认模板保留 11 磅、单倍行距的紧凑正文。仅调整图宽时可继承 `default`。`academic` 使用 12 磅宋体正文、1.5 倍行距和四边各 2.54 cm 的页边距。输入已有样板时，先预览识别结果，核对后再保存到项目。
 
 ~~~powershell
 python src/mdreport.py import-template 样板.docx --name 校内 --project 项目
@@ -365,4 +368,4 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.2.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.3.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。

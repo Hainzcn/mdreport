@@ -32,6 +32,11 @@ def run(value):
     return '<w:r><w:t xml:space="preserve">' + html.escape(str(value), quote=False) + '</w:t></w:r>'
 
 
+# Pandoc writes the CSL punctuation in separate runs outside the target link.
+SINGLE_CITE = re.compile(re.escape(run("[")) + r'<w:hyperlink\b[^>]*w:anchor="([^"]+)"[^>]*>'
+                         r'((?:(?!</w:hyperlink>).)*)</w:hyperlink>' + re.escape(run("]")), re.S)
+
+
 def begin(code):
     return START + f'<w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r>' + SEP
 
@@ -96,7 +101,14 @@ class WordFields:
     def bookmark(self, kind, anchor, xml):
         self.next_id += 1
         key = (anchor or str(self.next_id)).encode("utf-8")
-        name = "mdr" + kind + hashlib.sha256(key).hexdigest()[:20]
+        digest = hashlib.sha256(key).hexdigest()
+        name = "mdr" + kind + digest[:20]
+        if kind == "Bib":
+            # Hidden numbered-item bookmarks use Word's _Ref convention.
+            ident = int(digest[:12], 16) % 1000000000
+            while f"_Ref{ident:09d}" in self.names:
+                ident = (ident + 1) % 1000000000
+            name = f"_Ref{ident:09d}"
         while name in self.names:
             name += "a"
         self.names.add(name)
@@ -118,7 +130,9 @@ class WordFields:
         return p[:start] + content + "</w:p>", name
 
     def sequence(self, category, prefix, value):
-        ident = category
+        # Match built-in simplified Chinese Word labels while keeping the
+        # shorter printed prefixes 图 and 表 used in the source.
+        ident = {"图": "图表", "表": "表格"}.get(category, category)
         if prefix:
             # Chapter and appendix series have independent counters.
             ident += "_" + prefix[:-1]
@@ -179,6 +193,14 @@ class WordFields:
             blocks[idx] = (s, e, kind, p)
 
     def links(self, xml):
+        def single(m):
+            target = self.targets.get(m[1])
+            if not target or target[0] != "bib" or text(m[2]) != target[3]:
+                return m[0]
+            # Word's Numbered item > Paragraph number includes both brackets.
+            self.refs += 1
+            return field(fr"REF {target[1]} \r \h", f"[{target[3]}]")
+
         def replace(m):
             name, content = m.groups()
             marker = FLAG.search(content)
@@ -196,8 +218,8 @@ class WordFields:
             if kind == "bib":
                 if label != number:
                     return m[0]
-                # \t alone leaves the brackets from [%1] in Word.
-                switch = r" \n \# 0"
+                # A citation cluster shares one set of brackets.
+                switch = r" \r \# 0"
             elif kind == "heading":
                 section = re.fullmatch(r'(\d+(?:\.\d+)*)(\s*[章节])', label)
                 if number and (mode == "number" or (not mode and section and section[1] == number)):
@@ -209,7 +231,7 @@ class WordFields:
                 return m[0]
             self.refs += 1
             return field(f"REF {ref}{switch} \\h", title) + tail
-        return FLAG.sub("", LINK.sub(replace, xml))
+        return FLAG.sub("", LINK.sub(replace, SINGLE_CITE.sub(single, xml)))
 
 
 def references(doc):

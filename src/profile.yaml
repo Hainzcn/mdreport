@@ -11,8 +11,8 @@ styles:
   title: Title              # `#` 文档题目用"标题"
   body: Body Text           # 正文用"正文文本"（带首行缩进）
   body_from: [Body Text, First Paragraph, Compact, Text Body]
-  table_caption: Table Caption
-  figure_caption: Image Caption
+  table_caption: Caption
+  figure_caption: Caption
   code: Source Code
   shift_headings: true      # `##`→标题1、`###`→标题2 …（整体上移一级）
   title_from_first_h1: true # 文档里第一个 `#` 视为题目
@@ -27,9 +27,10 @@ numbering:
 table:
   width_pct: 5000           # 5000 = 100%，即"根据窗口自动调整"
   layout: fixed             # fixed = 用本脚本算的列宽（Word/LO 一致）；autofit 会被 LO 重算、表头易被拆字
-  borders: none             # 不要外框与竖线
-  header_border: {val: single, sz: 8, color: "000000"}
-  row_border: {val: single, sz: 4, color: "000000"}      # 正文行之间 0.5 磅
+  borders: three_line        # 顶线、表头分隔线和底线
+  outer_border: {val: single, sz: 12, color: "000000"}
+  header_border: {val: single, sz: 6, color: "000000"}
+  row_border: {val: single, sz: 4, color: "000000"}      # 仅旧模式 borders: none
   cell_style: Body Text
   cell_indent_zero: true    # 表内首行不缩进（窄格里缩进会顶出换行）
   header_bold: true

@@ -76,7 +76,7 @@ class Feedback(unittest.TestCase):
         with ZipFile(data["docx"]) as z:
             doc = ET.fromstring(z.read("word/document.xml"))
         codes = [el.text.strip() for el in doc.iter(W+"instrText")]
-        self.assertTrue(any(c.startswith("SEQ 表_A ") for c in codes))
+        self.assertTrue(any(c.startswith("SEQ 表格_A ") for c in codes))
         self.assertTrue(any(c.startswith("REF mdrTab") for c in codes))
 
     def test_profile_inheritance_and_cycle(self):
@@ -126,17 +126,19 @@ class Feedback(unittest.TestCase):
         with ZipFile(data["docx"]) as z:
             d = ET.fromstring(z.read("word/document.xml"))
         borders = d.find(".//"+W+"tblBorders")
-        for edge in ("top", "bottom", "left", "right", "insideV"):
+        for edge in ("left", "right", "insideV", "insideH"):
             self.assertEqual(borders.find(W+edge).get(W+"val"), "nil")
-        self.assertEqual(borders.find(W+"insideH").get(W+"sz"), "4")
-        self.assertEqual([n.get(W+"sz") for n in d.findall(".//"+W+"tcBorders/"+W+"bottom")], ["8"]*3)
+        for edge in ("top", "bottom"):
+            self.assertEqual(borders.find(W+edge).get(W+"val"), "single")
+            self.assertEqual(borders.find(W+edge).get(W+"sz"), "12")
+        self.assertEqual([n.get(W+"sz") for n in d.findall(".//"+W+"tcBorders/"+W+"bottom")], ["6"]*3)
         self.assertEqual(data["counts"]["equations"], 2)
         long = self.build(source % (formula * 5))
         warning = next(d for d in long["diagnostics"] if d["code"] == "W310")
         self.assertEqual([warning[k] for k in ("table", "row", "column", "line")], [1,3,3,8])
         self.assertEqual(long["counts"]["equations"], 2)
         cfg = self.root / "rules.yaml"
-        cfg.write_text("extends: default\ntable:\n  row_border: {sz: 6}\n  header_border: {sz: 12}\n", encoding="utf8")
+        cfg.write_text("extends: default\ntable:\n  borders: none\n  row_border: {sz: 6}\n  header_border: {sz: 12}\n", encoding="utf8")
         data = self.build(source % formula, "--profile", cfg)
         with ZipFile(data["docx"]) as z:
             d = ET.fromstring(z.read("word/document.xml"))

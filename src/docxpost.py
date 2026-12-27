@@ -8,7 +8,7 @@
 处理内容：
   1. `#` 文档题目 → 标题（Title）；其余标题整体上移一级（heading N → heading N-1）
   2. 正文统一"正文文本"（Body Text，带首行缩进），清掉 pandoc 的 FirstParagraph/Compact
-  3. 表格按公式和正文分配列宽，表头与数据行使用不同的内部横线
+  3. 表格按公式和正文分配列宽，默认采用三线表
   4. 标题、普通列表与数字文献分别使用原生编号
   5. 图片与图题居中，超宽图片按版心宽度等比缩放
   6. 表题（"表 N …"）识别为表题注，并保证排在表格上方
@@ -265,11 +265,17 @@ def tbl_pr(cfg: dict, style_id: str = "Table") -> str:
     width = cfg.get("width_pct", 5000)
     layout = cfg.get("layout", "fixed")
     borders = ""
-    if cfg.get("borders", "none") == "none":
+    mode = cfg.get("borders", "three_line")
+    if mode in ("none", "three_line"):
         edges = ("top", "left", "bottom", "right", "insideH", "insideV")
+        rules = {}
+        if mode == "three_line":
+            for edge in ("top", "bottom"):
+                rules[edge] = border(edge, cfg.get("outer_border", {}), 12)
+        else:
+            rules["insideH"] = border("insideH", cfg.get("row_border", {}), 4)
         borders = "<w:tblBorders>" + "".join(
-            border(edge, cfg.get("row_border", {}), 4) if edge == "insideH"
-            else border(edge, {"val": "nil"}, 0) for edge in edges) + "</w:tblBorders>"
+            rules.get(edge, border(edge, {"val": "nil"}, 0)) for edge in edges) + "</w:tblBorders>"
     return ("<w:tblPr>"
             f'<w:tblStyle w:val="{style_id}" />'
             f'<w:tblW w:type="pct" w:w="{width}" />'
@@ -280,7 +286,7 @@ def tbl_pr(cfg: dict, style_id: str = "Table") -> str:
 
 
 def header_border(cfg: dict) -> str:
-    return "<w:tcBorders>" + border("bottom", cfg.get("header_border", {}), 8) + "</w:tcBorders>"
+    return "<w:tcBorders>" + border("bottom", cfg.get("header_border", {}), 6) + "</w:tcBorders>"
 
 
 def bold_run(run: str) -> str:
@@ -662,8 +668,8 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
     ordinary_ids = set()
 
     body_id = book.sid(cfg.get("body_style", "Body Text"))
-    cap_t_id = book.sid(cfg.get("table_caption_style", "Table Caption"))
-    cap_f_id = book.sid(cfg.get("figure_caption_style", "Image Caption"))
+    cap_t_id = book.sid(cfg.get("table_caption_style", "Caption")) or book.sid("Table Caption")
+    cap_f_id = book.sid(cfg.get("figure_caption_style", "Caption")) or book.sid("Image Caption")
     title_id = book.sid(cfg.get("title_style", "Title"))
     code_id = book.sid(cfg.get("code_style", "Source Code"))
     heading_ids = {i: book.sid(style) for i, style in cfg.get("heading_styles", {}).items()}
@@ -879,7 +885,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
         out_blocks.append((s, e, "p", p))
 
     # 依据（可能被换过序的）块序列重建 body
-    numbers.write(parts)
+    numbers.write(parts, [heading_ids.get(i) or book.sid(f"heading {i}") for i in (1, 2, 3)])
     fields.lists(parts, out_blocks, ordinary_ids)
     stats.update(numbered_headings=numbers.numbered, migrated_heading_numbers=numbers.migrated)
     toc = publishing.contents(toc_entries, first_width, toc_depth, parts, book) if toc_depth else ""
