@@ -63,7 +63,7 @@ class Native(unittest.TestCase):
         self.assertEqual(sum(c.startswith("TOC ") for c in codes), 1)
         self.assertEqual(data["page_cache"]["toc"], "pending")
         self.assertEqual(sum(c.startswith("PAGEREF ") for c in codes), 1)  # body page reference only
-        self.assertEqual([c.split()[1] for c in codes if c.startswith("SEQ ")], ["图表", "表格", "公式"])
+        self.assertEqual([c.split()[1] for c in codes if c.startswith("SEQ ")], ["图", "表", "公式"])
         refs = [c for c in codes if c.startswith("REF _Ref")]
         self.assertEqual(len(refs), 13)
         self.assertEqual(sum(bool(re.fullmatch(r"REF _Ref\d+ \\r \\h", c)) for c in refs), 2)
@@ -99,8 +99,13 @@ class Native(unittest.TestCase):
             pr = p.find(W+"pPr")
             if label(p).startswith(("测试项目", "次级项目", "计数起点", "第十步")):
                 ind = pr.find(W+"ind")
-                self.assertEqual(ind.attrib, {W+"leftChars": "300" if label(p) == "次级项目" else "100",
-                                              W+"firstLineChars": "100"})
+                if label(p) in ("测试项目", "次级项目"):
+                    self.assertEqual(ind.get(W+"leftChars"), "300" if label(p) == "次级项目" else "100")
+                    self.assertEqual(ind.get(W+"hangingChars"), "100")
+                    self.assertEqual(pr.find(W+"pStyle").get(W+"val"), "MdreportBullet")
+                    self.assertEqual(by_name["无序列表正文"].find(".//"+W+"rFonts").get(W+"eastAsia"), "仿宋")
+                else:
+                    self.assertEqual(ind.attrib, {W+"leftChars": "100", W+"firstLineChars": "100"})
             if not label(p).startswith("Example Author"):
                 continue
             ind = pr.find(W+"ind")
@@ -117,6 +122,51 @@ class Native(unittest.TestCase):
         self.assertEqual(sum(label(p).startswith("Example Author") for p in paras), 12)
         self.assertEqual(len(doc.findall(".//{*}oMath")), 1)
         self.assertEqual(len(links), 1)
+
+    def test_chapter_captions_and_text_fonts(self):
+        test = self.root / "chapters.md"
+        test.write_text(
+            "# 示例\n\n## 摘要\n\n见 [](#pic)、[表 7](#tab)、[](#next)。\n\n"
+            + "".join(f"## 样本{i}\n\n正文。\n\n" for i in range(1,6))
+            + "- **电阻 10 kΩ** 与 5 Ω。公式 $x+1$。\n\n"
+              "![图 7　测试](example.png){#pic width=1cm}\n\n"
+              "[表 7　读数]{#tab}\n\n|读数|状态|\n|---|---|\n|10 Ω|正常|\n\n"
+              "### 子节\n\n![图 8　复测](example.png){width=1cm}\n\n"
+              "## 另一章\n\n![图 7　示例](example.png){#next width=1cm}\n\n"
+              "## 附录 A\n\n表 A.1　附表\n\n|信息|数据|\n|---|---|\n|a|b|\n", encoding="utf8")
+        config = self.root / "labels.yaml"
+        config.write_text("extends: default\nnumbering: {captions: chapter}\n", encoding="utf8")
+        data = cli(test, "--profile", config, "--preflight")
+        self.assertFalse([d for d in data["diagnostics"] if d["code"] in ("W111","W112","W113")])
+        with ZipFile(data["docx"]) as z:
+            doc = ET.fromstring(z.read("word/document.xml"))
+            settings = ET.fromstring(z.read("word/settings.xml"))
+            styles = ET.fromstring(z.read("word/styles.xml"))
+        caps = {e.get(W+"name"): e for e in settings.iter(W+"caption")}
+        self.assertEqual([caps[k].get(W+"pos") for k in ("图","表")], ["below","above"])
+        self.assertTrue(all(caps[k].get(W+"heading") == "1" for k in ("图","表")))
+        _, codes, missing = references(doc)
+        self.assertFalse(missing)
+        self.assertEqual(codes.count(r"SEQ mdrChapter \h"), 6)
+        self.assertEqual(codes.count(r"SEQ 图 \s 1 \* ARABIC"), 3)
+        self.assertEqual(codes.count(r"SEQ 表 \s 1 \* ARABIC"), 1)
+        self.assertIn("见 图 5-1、表 5-1、图 6-1。", label(doc))
+        self.assertIn("图 5-2　复测", label(doc))
+        self.assertIn("表 A.1　附表", label(doc))
+        heading = next(s for s in styles.iter(W+"style") if s.find(W+"name") is not None
+                       and s.find(W+"name").get(W+"val") == "heading 1")
+        self.assertEqual(heading.find(W+"pPr/"+W+"spacing").get(W+"afterLines"), "50")
+        ohms = [r for r in doc.iter(W+"r") if label(r) in ("Ω", "Ω")]
+        self.assertEqual(len(ohms), 3)
+        for r in ohms:
+            fonts = r.find(W+"rPr/"+W+"rFonts")
+            self.assertEqual(fonts.get(W+"eastAsia"), "Times New Roman")
+            self.assertEqual(fonts.get(W+"hAnsi"), "Times New Roman")
+        self.assertIsNotNone(ohms[0].find(".//"+W+"b"))
+        self.assertEqual(len(doc.findall(".//{*}oMath")), 1)
+        other = cli(test, "--profile", config, "--caption-numbering", "continuous")
+        with ZipFile(other["docx"]) as z:
+            self.assertNotIn(b"mdrChapter", z.read("word/document.xml"))
 
     def test_word_target_deleted(self):
         original = cli(self.md, *OPTIONS, "--page-cache", "off")["docx"]
@@ -223,7 +273,8 @@ class Native(unittest.TestCase):
                 self.assertEqual(style.ListLevelNumber, i)
                 self.assertEqual(style.ListTemplate.ListLevels.Item(i).LinkedStyle, style.NameLocal)
             self.assertTrue(any("Example Author 01" in row for row in doc.GetCrossReferenceItems(0)))
-            for category, prefix in (("图表", "图 1"), ("表格", "表 1")):
+            self.assertEqual(doc.Styles.Item(-2).ParagraphFormat.LineUnitAfter, 0.5)
+            for category, prefix in (("图", "图 1"), ("表", "表 1")):
                 self.assertTrue(doc.GetCrossReferenceItems(category)[0].startswith(prefix))
                 self.assertEqual(para(prefix).Style.NameLocal, doc.Styles.Item(-35).NameLocal)
             self.assertIn("[2, 3]", doc.Content.Text)
@@ -232,7 +283,7 @@ class Native(unittest.TestCase):
                 p.Range.Font.Size = 14
                 p.Range.Font.Name = "Arial"
                 self.assertEqual(p.Range.ParagraphFormat.CharacterUnitLeftIndent, 1)
-                self.assertEqual(p.Range.ParagraphFormat.CharacterUnitFirstLineIndent, 1)
+                self.assertEqual(p.Range.ParagraphFormat.CharacterUnitFirstLineIndent, -1 if prefix == "测试项目" else 1)
             created = enter_after("第十步")
             self.assertEqual(created.Range.ListFormat.ListString, "11.")
             self.assertEqual(created.Range.ParagraphFormat.CharacterUnitFirstLineIndent, 1)
@@ -247,10 +298,19 @@ class Native(unittest.TestCase):
             para("附加文献").Range.Delete()
             doc.Fields.Update()
             self.assertEqual(values("REF _Ref")[-1], "12")
-            for prefix, category in (("备用插图", -1), ("备用表格", -2)):
+            # InsertCaption can rewrite every SEQ in the file if the local label
+            # has chapter numbering enabled. Never modify global settings in a test.
+            available = {c.Name for c in app.CaptionLabels if not c.IncludeChapterNumber}
+            for prefix, category in (("备用插图", "图"), ("备用表格", "表")):
                 r = para(prefix).Range.Duplicate
                 r.Collapse(1)
-                r.InsertCaption(Label=category, Title=" 测试", Position=1)
+                if category in available:
+                    r.InsertCaption(Label=category, Title=" 测试", Position=1)
+                else:
+                    pos = r.Start
+                    r.InsertBefore(category + "  测试\r")
+                    doc.Range(pos, pos+1).Paragraphs.First.Style = doc.Styles.Item(-35)
+                    doc.Fields.Add(doc.Range(pos+2, pos+2), -1, fr"SEQ {category} \* ARABIC")
             # Rename inside the range, keeping the actual Word bookmark intact.
             r = para("目标章节").Range
             doc.Range(r.Start+2, r.Start+2).InsertAfter("更新")
@@ -269,8 +329,9 @@ class Native(unittest.TestCase):
             self.assertIn("目标更新章节", toc)
             self.assertIn("新增章节位置", toc)
             self.assertNotIn("对照章节", toc)
-            self.assertEqual(values("REF mdrFig"), ["图 2"]*2)
-            self.assertEqual(values("REF mdrTab"), ["表 2"]*2)
+            for category, field in (("图", "mdrFig"), ("表", "mdrTab")):
+                self.assertEqual(values("SEQ " + category), ["1", "2"])
+                self.assertEqual(values("REF " + field), [category + " 2"]*2)
             self.assertEqual(values("REF _target")[:2], ["目标更新章节", "1.1"])
             self.assertEqual(values("REF _Ref")[:4], ["[1]","3","2","[1]"],
                              [(p.Range.Text[:20], p.Range.ListFormat.ListString) for p in doc.ListParagraphs

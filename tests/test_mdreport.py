@@ -204,8 +204,9 @@ class SkillTest(unittest.TestCase):
         config = self.md.parent / "错误配置.yaml"
         self.docx.write_bytes(b"preserve")
         for setting in ("numbering: {enabled: 1}", "numbering: {unnumbered_titles: 摘要}",
-                        "review: {pages_per_sheet: 0}", "review: {pages_per_sheet: 7}",
-                        "review: {pages_per_sheet: true}"):
+                        "review: {pages_per_sheet: 0}", "review: {pages_per_sheet: 9}",
+                        "review: {pages_per_sheet: true}", "review: {quality: draft}", "numbering: {captions: bad}",
+                        "styles: {title_size_pt: 18.2}", "figure: {landscape_max_width_cm: 0}"):
             with self.subTest(setting=setting):
                 config.write_text("extends: default\n" + setting, encoding="utf8")
                 data = json.loads(self.cli("build", self.md, "--profile", config, "--json", status=1))
@@ -253,7 +254,7 @@ class SkillTest(unittest.TestCase):
         self.assertEqual(data["pages"], 6)
         review = data["review"]
         self.assertEqual(review["status"], "warnings")
-        self.assertEqual([(s["first_page"], s["last_page"]) for s in review["overviews"]], [(1, 4), (5, 6)])
+        self.assertEqual([(s["first_page"], s["last_page"]) for s in review["overviews"]], [(1, 6)])
         self.assertEqual([s["page"] for s in review["details"]], [2, 3, 6])
         self.assertEqual({d["code"]: d["page"] for d in data["diagnostics"]},
                          {"W303": 3, "W301": 6, "W405": 99})

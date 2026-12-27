@@ -1,4 +1,5 @@
 """Source positions shared by the checker, Word layout and rendered diagnostics."""
+import json
 import re
 from collections import defaultdict
 from urllib.parse import unquote
@@ -46,15 +47,18 @@ def _lines(lines, result):
             yield i, line.strip()
 
 
-def _check_captions(entries, result):
+def _check_captions(entries, result, chapter_lines=()):
     groups = defaultdict(list)
+    chapter = 0
     for i, label, source in entries:
+        while chapter < len(chapter_lines) and chapter_lines[chapter] <= i:
+            chapter += 1
         match = LABEL.match(label)
         if not match:
             continue
         group = match[1] + (match[2] or "")
         n = int(match[3])
-        sequence = groups[group]
+        sequence = groups[chapter, group]
         previous = next((row for row in sequence if row[1] == n), None)
         if previous:
             adjacent = (source != previous[2] and i - previous[0] <= 3)
@@ -65,7 +69,10 @@ def _check_captions(entries, result):
         if sequence and n < sequence[-1][1]:
             result.issue("W112", f"{group}{n} 出现在 {group}{sequence[-1][1]} 之后，请核对顺序。", line=i)
         sequence.append((i, n, source))
-    for group, items in groups.items():
+    for (_, group), items in groups.items():
+        # A chapter can start at source figure 9, which is rendered as 5-1.
+        if chapter_lines and group in ("图", "表"):
+            continue
         last = 0
         for line, n, _ in sorted(items, key=lambda item: item[1]):
             if n > last + 1:
@@ -104,7 +111,11 @@ def inspect_source(info, cfg, result):
         if len(text) <= 120 and LABEL.match(text) and not re.search(r"[。！？]|[.!?]$", text):
             captions.append((i, text, "caption"))
     if opt.get("check_captions") or cfg.get("check_captions"):
-        _check_captions(captions, result)
+        chapter_lines = []
+        if opt.get("caption_numbering") == "chapter":
+            level = 2 if cfg.get("shift_headings", True) else 1
+            chapter_lines = [line for line, depth, _ in info["headings"] if depth <= level]
+        _check_captions(captions, result, chapter_lines)
     opt["image_requests_all"] = list(opt["image_requests"])
     labels = {}
     for _, line in opt["source_lines"]:
@@ -121,3 +132,42 @@ def inspect_source(info, cfg, result):
             if positions:
                 result.issue("W115", f"{key} 共 {len(positions)} 处，交付前请逐项核对。",
                              line=positions[0], lines=positions, count=len(positions), placeholder=key)
+
+
+def suggest_citations(md, result):
+    """Suggest local companions only. Never pass a discovered file to Pandoc."""
+    if result.layout.get("citation_args"):
+        return
+    codes = {}
+    for line, text in result.layout["source_lines"]:
+        for key in re.findall(r"(?<![\w\\])@([\w]+(?:[.:#$%&+?<>~/\-][\w]+)*)", text):
+            codes.setdefault(key, line)
+    if not codes:
+        return
+    matches, styles = [], []
+    for path in sorted(md.parent.iterdir()):
+        suffix = path.suffix.lower()
+        if suffix not in (".bib", ".bibtex", ".json", ".csl") or not path.is_file():
+            continue
+        if suffix == ".csl":
+            styles.append(path.name)
+            continue
+        try:
+            data = path.read_text(encoding="utf-8-sig")
+            if suffix == ".json":
+                records = json.loads(data)
+                if not isinstance(records, list):
+                    continue
+                keys = {str(r.get("id")) for r in records if isinstance(r, dict) and "id" in r}
+            else:
+                keys = set(re.findall(r"@\w+\s*[{(]\s*([^,\s]+)\s*,", data))
+        except (OSError, ValueError, RecursionError):
+            continue
+        if keys.intersection(codes):
+            matches.append(dict(file=path.name, keys=sorted(keys.intersection(codes))))
+    args = [f'--bibliography "{m["file"]}"（匹配 {len(m["keys"])}/{len(codes)}）' for m in matches]
+    args.extend(f'--csl "{name}"' for name in styles)
+    help_text = "候选参数请按需选用 " + "、".join(args) if args else ""
+    prompt = "" if matches else "请用 --bibliography 指定文献库。"
+    result.issue("W116", f"发现 {len(codes)} 个引用键，未指定文献库。{prompt}{help_text}",
+                 line=min(codes.values()), citation_keys=sorted(codes), bibliographies=matches, styles=styles)

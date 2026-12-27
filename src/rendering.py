@@ -83,17 +83,23 @@ def _inspect(result, pdf, page_review, requested):
             page_cache.from_pdf(result, doc)
             if not reviewing:
                 return
-            overviews, details, warnings = page_review.make_previews(doc, result.log.parent, requested,
-                                                                    result.layout)
+            overviews, details, warnings = page_review.make_previews(
+                doc, result.log.parent, requested, result.layout, index=result.review)
             for issue in warnings:
-                result.issue(**issue)
+                if issue["code"] == "W310":
+                    # Enrich the original pre-render diagnostic, preserving its source line.
+                    for d in result.diagnostics:
+                        if all(d.get(k) == issue[k] for k in ("code", "table", "row", "column")):
+                            d.update(issue)
+                else:
+                    result.issue(**issue)
             invalid = sorted(page for page in requested if page > len(doc))
             for page in invalid:
                 result.issue("W405", f"文档共 {len(doc)} 页，请指定范围内的高清页码。", page=page)
-            result.review.update(status="warnings" if warnings or invalid else "ready",
+            has_warning = any(w.get("severity") != "info" for w in warnings)
+            result.review.update(status="warnings" if has_warning or invalid else "ready",
                                  flagged_pages=[item["page"] for item in details if item["codes"]],
                                  overviews=overviews, details=details)
-            result.review.update(page_review.index_pages(doc, overviews, details, warnings, result.layout))
     except Exception as exc:
         # MuPDF raises several native exception types. Never lose a valid PDF
         # because the optional image or page-count step failed.

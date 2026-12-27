@@ -65,6 +65,7 @@ def geometry(sect, cfg, layout):
         left, top, right, bottom = (num(side, mar[0]) for side in ("left", "top", "right", "bottom"))
         left += num("gutter", mar[0])
         width, height = num("w", pg[0]), num("h", pg[0])
+        cfg["orientation"] = "landscape" if width > height else "portrait"
         if width > left + right and height > top + bottom:
             cfg["content_twips"] = width - left - right
             cfg["content_height_twips"] = height - top - bottom

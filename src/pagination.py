@@ -40,7 +40,7 @@ def _overflow(box, limit, tolerance, hanging=0):
 
 
 def _scan(page, body):
-    lines, pictures, excess = [], [], {}
+    lines, pictures, excess = [], [], []
     paper = page.rect
 
     def measure(box, kind, hanging=0):
@@ -54,9 +54,9 @@ def _scan(page, body):
             hit = _overflow(box, body, 4 if kind == "文字" else 2, hanging)
         if hit:
             side, amount = hit
-            key = (region == "纸面", amount)
-            excess[key] = dict(kind=kind, region=region, edge=side, excess_pt=amount,
-                               bbox_pt=[round(v, 1) for v in box])
+            boundary = (paper if region == "纸面" else body)["左上右下".index(side)]
+            excess.append(dict(kind=kind, region=region, edge=side, excess_pt=amount,
+                               boundary_pt=round(boundary, 2), bbox_pt=[round(v, 1) for v in box]))
         return in_body
 
     # Without an infinite clip MuPDF drops glyphs that cross the media box.
@@ -83,7 +83,7 @@ def _scan(page, body):
             continue
         if measure(box, "图形或表格", 0) and min(box.width, box.height) >= 25:
             pictures.append(box)
-    return lines, pictures, excess[max(excess)] if excess else None
+    return lines, pictures, excess
 
 
 def _match(lines, labels, *, at_end=False):
@@ -128,6 +128,60 @@ def _locate(excess, lines, layout):
         excess["line"] = matches.pop()
 
 
+def _title_wrap(lines, title):
+    """Match the actual complete title, never an unrelated one-character line."""
+    key = _key(title)
+    if len(key) < 2:
+        return False
+    for i, (_, text) in enumerate(lines):
+        if not i or not re.fullmatch(r"[\u3400-\u9fff]", _key(text)):
+            continue
+        suffix = _key(text)
+        for j in range(i-1, -1, -1):
+            suffix = _key(lines[j][1]) + suffix
+            if suffix == key:
+                return True
+            if not key.endswith(suffix):
+                break
+    return False
+
+
+def _reference_continuation(previous, lines, entries):
+    if not entries:
+        return False
+    text = _key("".join(entries))
+    def matches(group):
+        return any(len(_key(s)) >= 8 and _key(s) in text for _, s in group)
+    return matches(previous[-12:]) and matches(lines[:8])
+
+
+def _formula_pages(layout, pages):
+    """Prefer an exact formula match. A cell's neighbour can identify a page only."""
+    for issue in layout.get("diagnostics", []):
+        if issue["code"] != "W310":
+            continue
+        table = issue["table"]
+        key = (table, issue["row"], issue["column"])
+        formula, neighbours = layout.get("formula_anchors", {}).get(key, ("", []))
+        target = _key(formula)
+        hits = [(n, box) for n, rows in pages.items() for box, text in rows
+                if len(target) >= 5 and target == _key(text)]
+        if len(hits) == 1:
+            n, box = hits[0]
+            yield dict(issue, page=n, bbox_pt=[round(v, 1) for v in box])
+            continue
+        caption = layout.get("table_labels", {}).get(table)
+        labels = {_key(t) for t in neighbours if len(_key(t)) >= 2}
+        for anchors in (labels, {_key(caption)} if caption else set()):
+            found = {n for n, rows in pages.items() if any(_key(t) in anchors for _, t in rows)}
+            if len(found) == 1:
+                yield dict(issue, page=found.pop())
+                break
+        else:
+            if len(pages) == 1:
+                yield dict(issue, page=1)
+
+
 def inspect_pages(doc, layout):
     """Return independent findings; a split pair refers to both affected pages."""
     def labels(key):
@@ -142,14 +196,27 @@ def inspect_pages(doc, layout):
     issues = []
     previous_images = []
     previous_lines = []
+    formula_pages = {}
+    title = layout.get("report_title", "")
     for page in doc:
         n = page.number + 1
         body = _body(page, layout)
-        lines, pictures, excess = _scan(page, body)
+        lines, pictures, overflows = _scan(page, body)
+        if layout.get("formula_anchors"):
+            formula_pages[n] = lines
+        if title and _title_wrap(lines, title):
+            issues.append(dict(page=n, code="W311", label=title,
+                               message=f"题目“{title}”末行只有一个汉字，请检查换行或调整 styles.title_size_pt。"))
+            title = ""
         warning = _ink_warning(page, body, len(doc))
         if warning:
-            issues.append(dict(page=n, code=warning[0], message=warning[1]))
-        if excess:
+            item = dict(page=n, code=warning[0], message=warning[1])
+            if warning[0] == "W301":
+                item.update(context_page=n-1, priority="P2")
+                if _reference_continuation(previous_lines, lines, layout.get("bibliography_text")):
+                    item.update(severity="info", message=f"末页疑似参考文献自然续排，请对照第 {n-1}、{n} 页总览。")
+            issues.append(item)
+        for excess in overflows:
             _locate(excess, lines, layout)
             clipped = excess["region"] == "纸面"
             msg = "{kind}超出{region}{edge}侧约 {excess_pt} pt，请核对边距、列宽或长行。".format(**excess)
@@ -180,4 +247,5 @@ def inspect_pages(doc, layout):
                     msg = f"图题“{name[:45]}”与第 {n-1} 页的插图疑似分离，请对照两页。"
                     issues.append(dict(page=n, related_page=n-1, code="W305", message=msg, label=name))
         previous_images, previous_lines = pictures, lines
-    return sorted(issues, key=lambda item: item.get("priority") != "P0")
+    issues.extend(_formula_pages(layout, formula_pages))
+    return sorted(issues, key=lambda item: (item.get("priority", "P1"), item["code"] != "W309"))

@@ -268,7 +268,7 @@ class PageChecks(Workspace):
                     page.insert_text((95, 111), "Figure 2. Split")
                     page.insert_text((565, 145), "outside content box")
             doc.set_toc([[1, "A heading", 2]])
-            layout = dict(margins=(72, 68, 68, 68), captions=["Figure 1. Together", "Figure 2. Split"],
+            layout = dict(pages_per_sheet=4, margins=(72, 68, 68, 68), captions=["Figure 1. Together", "Figure 2. Split"],
                           table_captions=["Table 1. Results"])
             sheets, details, issues = page_review.make_previews(doc, self.root, set(), layout)
             self.assertEqual([(s["first_page"], s["last_page"]) for s in sheets], [(1, 4), (5, 5)])
@@ -380,6 +380,21 @@ class PageChecks(Workspace):
 @unittest.skipUnless(pymupdf and os.environ.get("MDREPORT_RENDER_TESTS") == "1",
                      "Set MDREPORT_RENDER_TESTS=1 for the LibreOffice integration suite")
 class RenderedReports(Workspace):
+    def test_explicit_title_break_and_formula_review(self):
+        config = self.root / "compact.yaml"
+        config.write_text("extends: default\nreview: {quality: low}\n", encoding="utf8")
+        source = ("# 测试报<br>告\n\n表 1　参数对比\n\n| 参数 | 数值 |\n|---|---|\n"
+                  "| 电压输出 | $" + "x+y="*24 + "z$ |\n")
+        self.build(source, "--profile", config, "--review-quality", "standard")
+        review = self.result["review"]
+        self.assertEqual(review["overviews"][0]["quality"], "standard")
+        self.assertNotIn("W311", [d["code"] for d in self.result["diagnostics"]])
+        warning, = [d for d in self.result["diagnostics"] if d["code"] == "W310"]
+        self.assertEqual((warning["page"], warning["row"], warning["column"]), (1, 2, 2))
+        self.assertTrue(Path(review["page_map"]["1"]["detail"]).is_file())
+        self.build(source, "--profile", config, "--review")
+        self.assertEqual(self.result["review"]["overviews"][0]["quality"], "low")
+
     def test_long_outline_matches_toc_across_unnumbered_sections(self):
         source = ["# 多章计数验证", "## 摘要", "测试文档。"]
         expected = ["摘要"]
@@ -449,6 +464,9 @@ class RenderedReports(Workspace):
         self.assertTrue({("W305", 3, 2), ("W306", 3, None), ("W307", 4, None)} <=
                         {(d["code"], d["page"], d.get("related_page")) for d in self.result["diagnostics"]})
         self.assertEqual(self.result["review"]["flagged_pages"], [2, 3, 4])
+        region, = self.result["review"]["page_map"]["4"]["crops"]
+        self.assertEqual(region["code"], "W307")
+        self.assertTrue(Path(region["path"]).is_file())
         self.assertEqual(self.md.read_text(encoding="utf8"), source)
 
     def test_tall_figure_long_code_and_repeating_header(self):

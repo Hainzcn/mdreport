@@ -24,9 +24,18 @@ def verify_docx(path):
     assert sum(c.startswith("TOC ") for c in codes) == 1
     assert sum(c.startswith("REF _Ref") for c in codes) == 8
     assert sum(c.startswith("REF mdrFig") for c in codes) >= 9
-    assert sum(c.startswith("SEQ 图表 ") for c in codes) == 9
-    assert sum(c.startswith("SEQ 表格 ") for c in codes) == 7
+    assert sum(c.startswith("SEQ 图 ") for c in codes) == 9
+    assert sum(c.startswith("SEQ 表 ") for c in codes) == 7
     assert sum(c.startswith("SEQ 公式 ") for c in codes) == 1
+    # Keep normal text separate from the native math runs in this fixture.
+    ohms = [r for r in doc.iter(W+"r") if any(t.text and "Ω" in t.text for t in r.iter(W+"t"))]
+    assert len(ohms) == 52
+    for r in ohms:
+        fonts = r.find(W+"rPr/"+W+"rFonts")
+        assert all(fonts.get(W+role) == "Times New Roman" for role in ("eastAsia", "hAnsi", "ascii"))
+    bullets = next(s for s in styles.iter(W+"style") if s.find(W+"name") is not None
+                   and s.find(W+"name").get(W+"val") == "无序列表正文")
+    assert bullets.find(".//"+W+"rFonts").get(W+"eastAsia") == "仿宋"
     cached = [h.findall(".//" + W+"t")[-1].text for h in doc.iter(W+"hyperlink")
               if h.get(W+"anchor", "").startswith("_Toc") and h.find(".//"+W+"instrText") is not None]
     if not cached:
@@ -56,6 +65,10 @@ def verify_docx(path):
             bib.append(p.find(".//"+W+"numId").get(W+"val"))
         if label.startswith("电源与静态工作点检查"):
             assert p.find(".//"+W+"ind").attrib == {W+"leftChars":"100", W+"firstLineChars":"100"}
+        if label.startswith(("D1（1N4148）", "D3（1N4148）", "R21（10")):
+            assert style.get(W+"val") == bullets.get(W+"styleId")
+            indent = p.find(".//"+W+"ind")
+            assert indent.get(W+"leftChars") == indent.get(W+"hangingChars") == "100"
     assert len(bib)==6 and len(set(bib))==1
     assert any(t.get(W+"val") == "[%1]" for t in numbering.iter(W+"lvlText"))
     print(f"DOCX: {len(cached)} cached TOC pages, {sum(c.startswith('REF ') for c in codes)} REF, "

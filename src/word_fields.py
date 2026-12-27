@@ -49,6 +49,25 @@ def page_field(anchor):
     return field(f"PAGEREF {anchor} \\h", "")
 
 
+def caption_settings(parts, chapter):
+    """Declare document-local caption labels without changing Word's user profile."""
+    key = "word/settings.xml"
+    xml = parts[key].decode("utf-8")
+    options = 'w:chapNum="1" w:heading="1" w:sep="hyphen"' if chapter else 'w:chapNum="0"'
+    labels = "".join(f'<w:caption w:name="{name}" w:pos="{pos}" w:numFmt="decimal" {options}/>'
+                     for name, pos in (("图", "below"), ("表", "above")))
+    match = re.search(r"<w:captions\b[^>]*>(.*?)</w:captions>", xml, re.S)
+    if match:
+        other = re.sub(r'<w:caption\b(?=[^>]*w:name="[图表]")[^>]*/>', "", match[1])
+        xml = xml[:match.start(1)] + labels + other + xml[match.end(1):]
+    else:
+        xml = re.sub(r"<w:captions\b[^>]*/>", "", xml)
+        xml = re.sub(r"(?=<w:(?:readModeInkLockDown|smartTagType|schemaLibrary|shapeDefaults|"
+                     r"doNotEmbedSmartTags|decimalSymbol|listSeparator)\b|</w:settings>)",
+                     f"<w:captions>{labels}</w:captions>", xml, count=1)
+    parts[key] = xml.encode("utf-8")
+
+
 def toc_styles(parts, book, depth, width):
     """Word uses built-in TOC n styles again when the entire table is updated."""
     xml = parts["word/styles.xml"].decode("utf-8")
@@ -77,6 +96,8 @@ class WordFields:
     def __init__(self, doc, body, blocks, bibliographies):
         self.targets = {}
         self.sequences = {}
+        self.chapter = None
+        self.original_labels = {}
         self.next_id = max((int(n) for n in re.findall(r'<w:bookmarkStart\b[^>]*w:id="(\d+)"', doc)), default=0)
         self.names = set(ANCHOR.findall(doc))
         self.anchors = {}
@@ -129,14 +150,23 @@ class WordFields:
         name, content = self.bookmark("Toc", anchor, p[start:-len("</w:p>")])
         return p[:start] + content + "</w:p>", name
 
-    def sequence(self, category, prefix, value):
-        # Match built-in simplified Chinese Word labels while keeping the
-        # shorter printed prefixes 图 and 表 used in the source.
-        ident = {"图": "图表", "表": "表格"}.get(category, category)
+    def chapter_heading(self, p, number):
+        """Mirror only numbered Heading 1 paragraphs. STYLEREF returns 五 even with ARABIC."""
+        self.chapter = number
+        if not number:
+            return p
+        self.sequences.pop("图", None)
+        self.sequences.pop("表", None)
+        return p.replace("</w:p>", field(r"SEQ mdrChapter \h", "") + "</w:p>")
+
+    def sequence(self, category, prefix, value, *, chapter=False):
+        ident = category
         if prefix:
             # Chapter and appendix series have independent counters.
             ident += "_" + prefix[:-1]
         reset = "" if self.sequences.get(ident, 0) + 1 == value else f" \\r {value}"
+        if chapter:
+            reset = r" \s 1"
         self.sequences[ident] = value
         self.seq_count += 1
         return field(f"SEQ {ident}{reset} \\* ARABIC", value)
@@ -148,11 +178,19 @@ class WordFields:
         owner = index - 1 if figure else index
         anchors = self.anchors.get(owner, []) + (self.anchors.get(index, []) if figure else [])
         anchor = anchors[-1] if anchors else None
-        seq = self.sequence(m[1], m[2], int(m[3]))
-        prefix = m[0][:-len(m[3])]
-        ref, label = self.bookmark("Fig" if figure else "Tab", anchor, run(prefix) + seq)
+        category, prefix, ordinal = m.groups()
+        if self.chapter and (not prefix or prefix[0].isdigit()):
+            ordinal = str(self.sequences.get(category, 0) + 1)
+            display = f"{category} {self.chapter}-{ordinal}"
+            content = (run(category + " ") + field(r"SEQ mdrChapter \c \* ARABIC", self.chapter) +
+                       run("-") + self.sequence(category, None, int(ordinal), chapter=True))
+        else:
+            display = m[0]
+            content = run(display[:-len(ordinal)]) + self.sequence(category, prefix, int(ordinal))
+        ref, label = self.bookmark("Fig" if figure else "Tab", anchor, content)
         for name in anchors:
-            self.targets[name] = ("caption", ref, m[0], m[3])
+            self.targets[name] = ("caption", ref, display, ordinal)
+            self.original_labels[name] = m[0]
         stripped = _remove_prefix(p, m[0])
         return re.sub(r"(?=<w:r\b)", lambda _: label, stripped, count=1)
 
@@ -168,8 +206,7 @@ class WordFields:
         self.targets[anchor[1]] = ("equation", ref, f"({n})", str(n))
         return p.replace("</w:p>", run("　") + label + "</w:p>")
 
-    def lists(self, parts, blocks, ordinary_ids):
-        word_lists.ordinary(parts, ordinary_ids)
+    def lists(self, parts, blocks):
         if not self.bibliographies:
             return
         props = word_lists.bibliography(parts, len(self.bibliographies))
@@ -227,7 +264,8 @@ class WordFields:
                     tail = run(section[2]) if section else ""
                 elif mode not in ("title", "auto") and label != title:
                     return m[0]
-            elif mode not in ("auto", "number") and label.replace(" ", "") != title.replace(" ", ""):
+            elif mode not in ("auto", "number") and label.replace(" ", "") not in (
+                    title.replace(" ", ""), self.original_labels.get(name, title).replace(" ", "")):
                 return m[0]
             self.refs += 1
             return field(f"REF {ref}{switch} \\h", title) + tail

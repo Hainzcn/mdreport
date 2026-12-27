@@ -28,8 +28,8 @@ class Result:
         self.layout = {}  # Only used to match semantic paragraphs in the PDF.
         self.started = time.monotonic()
 
-    def issue(self, code, message, **location):
-        severity = "error" if code.startswith("E") else "warning"
+    def issue(self, code, message, severity=None, **location):
+        severity = severity or ("error" if code.startswith("E") else "warning")
         self.diagnostics.append(dict(severity=severity, code=code, message=message, **location))
 
     def start_log(self, output):
@@ -45,6 +45,8 @@ class Result:
         status = "ok" if code == 0 else "error"
         if code and self.command == "build" and self.docx:
             status = "partial"
+        self.diagnostics.sort(key=lambda d: (d["severity"] != "error", d["severity"] == "info",
+                                             d.get("priority", "P1"), d["code"] != "W309"))
         data = dict(command=self.command, status=status, exit_code=code, diagnostics=self.diagnostics)
         if self.source:
             data["source"] = self.source
@@ -71,7 +73,8 @@ class Result:
 
     def _print(self, status, agent):
         if agent:
-            suffix = " WITH WARNINGS" if status == "ok" and self.diagnostics else ""
+            suffix = " WITH WARNINGS" if status == "ok" and any(
+                d["severity"] == "warning" for d in self.diagnostics) else ""
             print(f"{self.command.upper()} {status.upper()}{suffix}")
         elif self.source:
             print("文件：{path}　汉字 {characters} 字　标题 {headings} 个　表格 {tables} 个　"
@@ -105,8 +108,9 @@ class Result:
         if "previous_review" in self.layout and "pending_pages" in self.review:
             print("changed: {} | reused: {} | pending: {} | removed: {}".format(
                 self.review["changed_pages"], len(reused), self.review["pending_pages"], self.review["removed_pages"]))
+        context = set(self.review.get("context_pages", []))
         for item in self.review["overviews"]:
-            if all(n in reused for n in range(item["first_page"], item["last_page"] + 1)):
+            if all(n in reused - context for n in range(item["first_page"], item["last_page"] + 1)):
                 continue
             print(f"preview: {item['path']}")
         for item in self.review["details"]:
@@ -118,7 +122,7 @@ class Result:
         hidden = 0
         for issue in self.diagnostics:
             if agent and issue.get("page") in reused and issue["code"] in (
-                    "W301", "W303", "W305", "W306", "W307", "W308", "W309"):
+                    "W301", "W303", "W305", "W306", "W307", "W308", "W309", "W310", "W311"):
                 continue
             if agent and self.log and issue["code"] in ("W101", "E101"):
                 key = issue["code"]
@@ -129,13 +133,23 @@ class Result:
             location = "".join(f" | {key} {issue[key]}" for key in ("line", "page") if key in issue)
             msg = issue["message"]
             if issue.get("nearby"):
-                msg += f" 附近文字“{issue['nearby'][:38]}”"
+                nearby = issue["nearby"]
+                if len(nearby) > 38:
+                    nearby = "…" + nearby[-38:] if issue.get("edge") == "右" else nearby[:38] + "…"
+                msg += f" 附近文字“{nearby}”"
             if agent and self.log:
                 msg = " ".join(msg.split())
                 if len(msg) > 220:
                     msg = msg[:217] + "..."
             stream = sys.stderr if issue["severity"] == "error" and not agent else sys.stdout
-            print(f"{issue['code']}{location} | {msg}", file=stream)
+            level = "提示 " if issue["severity"] == "info" else ""
+            print(f"{issue['code']}{location} | {level}{msg}", file=stream)
+            if "bbox_pt" in issue:
+                record = self.review.get("page_map", {}).get(str(issue["page"]), {})
+                for crop in record.get("crops", []):
+                    if crop["code"] == issue["code"] and crop["bbox_pt"] == issue["bbox_pt"]:
+                        print(f"crop: {crop['path']}", file=stream)
+                        break
         if hidden:
             print(f"另有 {hidden} 条源文件诊断，详见日志。")
         if self.log and (not agent or self.diagnostics or self.review.get("page_map")):

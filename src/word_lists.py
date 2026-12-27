@@ -1,5 +1,6 @@
 """Keep ordinary, heading and numeric bibliography lists independent."""
 import re
+from xml.etree import ElementTree as ET
 
 if __package__:
     from .heading_numbers import _new_id
@@ -7,11 +8,43 @@ else:
     from heading_numbers import _new_id
 
 
-def list_indent(level):
+def bullet_style(parts, base):
+    """Keep the template's size and spacing, and let run styles retain emphasis."""
+    xml = parts["word/styles.xml"].decode("utf-8")
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    styles = {s.get(w+"styleId"): s for s in ET.fromstring(xml).findall(w+"style")}
+    current, seen, em = base, set(), 220
+    while current in styles and current not in seen:
+        seen.add(current)
+        style = styles[current]
+        size = style.find(w+"rPr/"+w+"sz")
+        if size is not None and size.get(w+"val", "").isdigit():
+            em = int(size.get(w+"val")) * 10
+            break
+        parent = style.find(w+"basedOn")
+        current = parent.get(w+"val") if parent is not None else None
+    sid = "MdreportBullet"
+    while sid in styles:
+        sid += "X"
+    based_on = f'<w:basedOn w:val="{base}"/>' if base else ""
+    item = (f'<w:style w:type="paragraph" w:customStyle="1" w:styleId="{sid}">'
+            f'<w:name w:val="无序列表正文"/>{based_on}<w:qFormat/>'
+            '<w:rPr><w:rFonts w:ascii="仿宋" w:hAnsi="仿宋" w:eastAsia="仿宋"/></w:rPr></w:style>')
+    parts["word/styles.xml"] = xml.replace("</w:styles>", item + "</w:styles>").encode("utf-8")
+    return sid, em
+
+
+def list_indent(level, bullet_em=None):
+    if bullet_em:
+        left = 2 * (level + 1)
+        # Word adds the hanging distance to the character-unit left indent.
+        # The bullet starts after one character, its text after two.
+        return (f'<w:ind w:leftChars="{(left-1) * 100}" w:hangingChars="100" '
+                f'w:left="{left * bullet_em}" w:hanging="{bullet_em}" />')
     return f'<w:ind w:leftChars="{100 + level * 200}" w:firstLineChars="100" />'
 
 
-def ordinary(parts, ids):
+def ordinary(parts, ids, bullet_em):
     """Update only definitions actually used by body list paragraphs."""
     if not ids:
         return
@@ -21,9 +54,13 @@ def ordinary(parts, ids):
 
     def level(m):
         item = re.sub(r'<w:suff\b[^>]*/>', '', m[0])
-        item = item.replace("<w:lvlText ", '<w:suff w:val="space" /><w:lvlText ', 1)
-        # A tab after the number would override the character-based position.
-        props = "<w:pPr>" + list_indent(int(m[1])) + "</w:pPr>"
+        bullet = 'w:numFmt w:val="bullet"' in item
+        suffix = "tab" if bullet else "space"
+        item = item.replace("<w:lvlText ", f'<w:suff w:val="{suffix}" /><w:lvlText ', 1)
+        depth = int(m[1])
+        tab = (f'<w:tabs><w:tab w:val="num" w:pos="{2*(depth+1)*bullet_em}"/></w:tabs>'
+               if bullet else "")
+        props = "<w:pPr>" + tab + list_indent(depth, bullet_em if bullet else None) + "</w:pPr>"
         if "<w:pPr>" not in item:
             return item.replace("</w:lvlJc>", "</w:lvlJc>" + props) if "</w:lvlJc>" in item else re.sub(
                 r'(?=<w:rPr>|</w:lvl>)', props, item, count=1)

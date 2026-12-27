@@ -99,13 +99,17 @@ def load_profile(path: Path, parents=()) -> dict:
     excluded = numbering.get("unnumbered_titles", [])
     if not isinstance(numbering.get("enabled", True), bool):
         raise BuildError("E201", "numbering.enabled 请填写 true 或 false")
+    if numbering.get("captions", "continuous") not in ("continuous", "chapter"):
+        raise BuildError("E201", "numbering.captions 请填写 continuous 或 chapter")
     if not isinstance(excluded, list) or not all(isinstance(t, str) and t.strip() for t in excluded):
         raise BuildError("E201", "numbering.unnumbered_titles 请填写标题文字列表")
-    per_sheet = raw.get("review", {}).get("pages_per_sheet", 4)
-    if type(per_sheet) is not int or not 1 <= per_sheet <= 6:
-        raise BuildError("E201", "review.pages_per_sheet 请填写 1 至 6 之间的整数")
+    per_sheet = raw.get("review", {}).get("pages_per_sheet", 8)
+    if type(per_sheet) is not int or not 1 <= per_sheet <= 8:
+        raise BuildError("E201", "review.pages_per_sheet 请填写 1 至 8 之间的整数")
     if raw.get("review", {}).get("page_number_corner", "left") not in ("left", "right"):
         raise BuildError("E201", "review.page_number_corner 请填写 left 或 right")
+    if raw.get("review", {}).get("quality", "auto") not in ("auto", "low", "standard", "high"):
+        raise BuildError("E201", "review.quality 请填写 auto、low、standard 或 high")
     for name in ("font", "east_asia_font"):
         if name in code and not isinstance(code[name], str):
             raise BuildError("E201", f"请将 code.{name} 设为字体名称")
@@ -117,13 +121,19 @@ def load_profile(path: Path, parents=()) -> dict:
     limit = code.get("keep_together_max_lines", 6)
     if type(limit) is not int or limit < 0 or not isinstance(code.get("highlight", True), bool):
         raise BuildError("E201", "code.keep_together_max_lines 须为非负整数，highlight 须为 true 或 false")
-    max_width = fg.get("max_width_cm", 15.5)
-    if type(max_width) not in (int, float) or not math.isfinite(max_width) or max_width <= 0:
-        raise BuildError("E201", "figure.max_width_cm 须为正数")
+    limits = {k: fg[k] for k in ("max_width_cm", "landscape_max_width_cm", "portrait_max_width_cm") if k in fg}
+    for key, value in limits.items():
+        if type(value) not in (int, float) or not 0 < value < math.inf:
+            raise BuildError("E201", f"figure.{key} 须为正数")
+    size = st.get("title_size_pt")
+    if "title_size_pt" in st and (type(size) not in (int, float) or not 1 <= size <= 1638
+                                   or int(size * 2) != size * 2):
+        raise BuildError("E201", "styles.title_size_pt 请填写 1 至 1638 磅的整数或半磅值")
     ck = raw.get("checks", {})
 
     cfg = {
         "title_style": st.get("title", "Title"),
+        "title_size_pt": size,
         "body_style": st.get("body", "Body Text"),
         "body_from": st.get("body_from", ["Body Text", "First Paragraph", "Compact"]),
         "table_caption_style": st.get("table_caption", "Caption"),
@@ -137,7 +147,7 @@ def load_profile(path: Path, parents=()) -> dict:
         "title_from_first_h1": st.get("title_from_first_h1", True),
         "table_caption_pattern": ck.get("table_caption_pattern", r"^表\s*(?:[A-Za-z][.-])?\d+"),
         "center_figures": fg.get("center", True),
-        "max_width_cm": fg.get("max_width_cm", 15.5),
+        **limits,
         "list_hanging_twips": st.get("list_hanging_twips"),
         "info_line_pattern": st.get("info_line_pattern", ""),
         "info_line_size_hp": st.get("info_line_size_hp", 0),
@@ -242,9 +252,11 @@ def parse_md(md: Path, cfg: dict):
 
 
 def check_source(md: Path, prof: dict, result: Result):
+    result.layout.setdefault("caption_numbering", prof["cfg"].get("numbering", {}).get("captions", "continuous"))
     info = parse_md(md, prof["cfg"])
     lines = info["lines"]
     source_checks.inspect_source(info, prof["cfg"], result)
+    source_checks.suggest_citations(md, result)
     publishing.pandoc_args(lines, result)
     prev = 0
     for ln, lv, txt in info["headings"]:
@@ -354,7 +366,8 @@ def build_docx(md, out, prof, result, rebuild):
         return
     raw = prof["raw"]
     result.layout["page_number_corner"] = raw.get("review", {}).get("page_number_corner", "left")
-    result.layout["pages_per_sheet"] = raw.get("review", {}).get("pages_per_sheet", 4)
+    result.layout["pages_per_sheet"] = raw.get("review", {}).get("pages_per_sheet", 8)
+    result.layout.setdefault("review_quality", raw.get("review", {}).get("quality", "auto"))
     for original in (md, raw["reference"]["file"], raw["reference"].get("source")):
         if original and out.resolve() == original.resolve():
             raise BuildError("E300", "请用 -o 指定不同于模板或源文件的输出路径")
@@ -404,9 +417,14 @@ def previous_review(md, result):
                 or previous["review"]["status"] not in ("ready", "warnings")):
             raise ValueError("请使用同一 Markdown 上一次成功生成预览的 build.json")
         pages = previous["review"]["page_map"]
-        if (not isinstance(pages, dict) or not pages
-                or any(not n.isdecimal() or not isinstance(info, dict) for n, info in pages.items())):
+        if (not isinstance(pages, dict) or not pages or set(pages) != {str(i+1) for i in range(len(pages))}
+                or previous.get("pages", len(pages)) != len(pages)):
             raise ValueError("缺少有效页码映射")
+        for info in pages.values():
+            if (not isinstance(info, dict) or not isinstance(info.get("crops", []), list)
+                    or not all(re.fullmatch("[a-f0-9]{64}", info.get(k, ""))
+                               for k in ("sha256", "warnings_sha256"))):
+                raise ValueError("缺少有效的页面或告警摘要")
         confirmed = result.layout["reviewed_pages"]
         if confirmed != "all" and any(str(n) not in pages for n in confirmed):
             raise ValueError("复核页码超出基准文档范围")
@@ -561,7 +579,7 @@ def page_numbers(value):
 
 def main():
     ap = argparse.ArgumentParser(prog="mdreport", description="Markdown → Word 报告导出")
-    ap.add_argument("--version", action="version", version="%(prog)s 2.3.1")
+    ap.add_argument("--version", action="version", version="%(prog)s 2.4.0")
     ap.add_argument("command", choices=["build", "check", "pdf", "styles", "doctor", "profiles", "import-template"])
     ap.add_argument("target", nargs="?", help="build/check 传 md；pdf 传 docx；styles 可传模板")
     ap.add_argument("-o", "--output", help="输出 docx 路径")
@@ -576,12 +594,16 @@ def main():
     ap.add_argument("--page-cache", choices=("auto", "word", "libreoffice", "off"),
                     help="原生目录默认由 Word 更新，失败时保留空域；libreoffice 显式启用兼容目录缓存")
     ap.add_argument("--check-captions", action="store_true", help="检查相邻重复题注、重号、乱序和缺号")
+    ap.add_argument("--caption-numbering", choices=("continuous", "chapter"),
+                    help="图表题注按全文或按编号的标题一分别计数")
     ap.add_argument("--check-placeholders", action="store_true", help="统计待填项及附图占位")
     ap.add_argument("--preflight", action="store_true", help="交付前同时检查题注和占位")
     ap.add_argument("--bibliography", type=Path, action="append", default=[],
                     help="相对 Markdown 的本地文献库，可重复传入")
     ap.add_argument("--csl", type=Path, help="相对 Markdown 的本地 CSL 样式")
     ap.add_argument("--review", action="store_true", help="生成带页码的 PNG 总览和疑似问题页高清图")
+    ap.add_argument("--review-quality", choices=("auto", "low", "standard", "high"),
+                    help="总览清晰度，自动启用预览。高清整页和局部图不受影响")
     ap.add_argument("--review-against", type=Path, help="与上次构建的 build.json 比较，自动启用预览")
     ap.add_argument("--reviewed-pages", type=lambda s: "all" if s == "all" else page_numbers(s),
                     default=set(), metavar="1,3|all", help="确认基准中已实际查看的页面，只有相同页才复用")
@@ -596,16 +618,23 @@ def main():
                    check_placeholders=a.check_placeholders or a.preflight)
     if a.command not in ("build", "check") and any(options.values()):
         ap.error("--preflight 及题注、占位检查仅用于 build 或 check")
+    if a.caption_numbering:
+        if a.command not in ("build", "check"):
+            ap.error("--caption-numbering 仅用于 build 或 check")
+        options["caption_numbering"] = a.caption_numbering
     if a.command != "build" and a.page_cache:
         ap.error("--page-cache 仅用于 build")
     options["page_cache"] = a.page_cache or "auto"
+    if a.review_quality:
+        a.review = True
+        options["review_quality"] = a.review_quality
     if a.reviewed_pages and not a.review_against:
         ap.error("--reviewed-pages 需要 --review-against 指定上次构建日志")
     if a.review_against:
         a.review = True
         options.update(review_against=a.review_against, reviewed_pages=a.reviewed_pages)
     if a.command != "build" and (a.review or a.review_pages or a.pdf or a.output or a.rebuild_ref or a.toc or a.toc_depth):
-        ap.error("--toc、--toc-depth、--review、--review-pages、--pdf、-o 和 --rebuild-ref 仅用于 build")
+        ap.error("--toc、--toc-depth、--review、--review-quality、--review-pages、--pdf、-o 和 --rebuild-ref 仅用于 build")
     if a.command not in ("build", "check") and (a.bibliography or a.csl):
         ap.error("--bibliography 和 --csl 仅用于 build 或 check")
     if a.command != "import-template" and (a.name or a.mapping or a.confirm):

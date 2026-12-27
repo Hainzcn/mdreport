@@ -1,6 +1,7 @@
 """Regression cases from the circuit report. No private input files required."""
 import json
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
@@ -76,7 +77,7 @@ class Feedback(unittest.TestCase):
         with ZipFile(data["docx"]) as z:
             doc = ET.fromstring(z.read("word/document.xml"))
         codes = [el.text.strip() for el in doc.iter(W+"instrText")]
-        self.assertTrue(any(c.startswith("SEQ 表格_A ") for c in codes))
+        self.assertTrue(any(c.startswith("SEQ 表_A ") for c in codes))
         self.assertTrue(any(c.startswith("REF mdrTab") for c in codes))
 
     def test_profile_inheritance_and_cycle(self):
@@ -190,3 +191,128 @@ class Feedback(unittest.TestCase):
         data = self.build("# 文档", "--review-against", previous, "--reviewed-pages","all",code=1)
         self.assertEqual(data["diagnostics"][0]["code"],"E111")
         self.assertFalse(self.md.with_suffix(".docx").exists())
+
+    def test_companions_are_suggestions_only(self):
+        sample(self.root)
+        (self.root/"a.bib").write_text("@book{b1, title={Demo}}", encoding="utf8")
+        (self.root/"wrong.bib").write_text("@book{b3, title={Demo}}", encoding="utf8")
+        (self.root/"b.csl").touch()
+        data = self.build("# 题目\n\n[@b1; @b2]\n\n~~~\n[@b3]\n~~~", command="check")
+        hint, = data["diagnostics"]
+        self.assertEqual((hint["code"], hint["line"], hint["citation_keys"]), ("W116", 3, ["b1","b2"]))
+        self.assertEqual([m["file"] for m in hint["bibliographies"]], ["a.bib", "test.json"])
+        self.assertEqual(hint["styles"], ["b.csl", "numeric.csl"])
+        self.assertFalse(self.build("# 测试\n\n[@b1]", "--bibliography", "test.json",
+                                    command="check")["diagnostics"])
+
+    def test_directional_limits_and_title(self):
+        sample(self.root)
+        config = self.root/"custom.yaml"
+        config.write_text("extends: default\nstyles: {title_size_pt: 20.5}\n"
+                          "figure: {landscape_max_width_cm: 19.5, portrait_max_width_cm: 14}\n", encoding="utf8")
+        image = "![图 4　图](example.png){width=19.5cm height=4cm}"
+        data = self.build("# 题目\n\n" + image + "\n\n::: {.mdreport-section orientation=landscape}\n:::\n\n"
+                          + image.replace("图 4","图 5"), "--profile",config)
+        issue, = [d for d in data["diagnostics"] if d["code"] == "W312"]
+        self.assertEqual((issue["figure"], issue["line"], issue["requested_cm"], issue["actual_cm"],
+                          issue["limited_by"]), ("图 4",3,19.5,14,"figure.portrait_max_width_cm"))
+        with ZipFile(data["docx"]) as z:
+            xml = ET.fromstring(z.read("word/document.xml"))
+        self.assertEqual(xml.find(".//"+W+"p/"+W+"r/"+W+"rPr/"+W+"sz").get(W+"val"), "41")
+        self.assertEqual(json.loads(Path(data["log"]).read_text(encoding="utf8"))[
+            "trace"]["figure_sizes"][1]["actual_cm"], 19.5)
+
+    @unittest.skipUnless(pymupdf, "Requires PyMuPDF")
+    def test_quality_is_independent_of_review(self):
+        with pymupdf.open() as doc:
+            for n in range(8):
+                doc.new_page(width=600, height=840).insert_text((80, 500), f"Page {n+1}")
+
+            def run(**options):
+                report = {}
+                sheets, details, _ = page_review.make_previews(doc, self.root, [1], options, index=report)
+                return report, sheets, details[0]["pixels"]
+
+            first, sheets, hd = run()
+            self.assertEqual(sheets[0]["quality"], "standard")
+            pix = pymupdf.Pixmap(sheets[0]["path"])
+            self.assertEqual((pix.width, pix.height), (2420, 1692))
+            second, low, pixels = run(previous_review=first["page_map"], reviewed_pages="all")
+            self.assertEqual(low[0]["quality"], "low")
+            self.assertLess(low[0]["pixels"], sheets[0]["pixels"]*.26)
+            self.assertEqual(pixels, hd)
+            self.assertFalse(second["changed_pages"])
+            third, standard, _ = run(previous_review=second["page_map"], review_quality="standard")
+            self.assertEqual(standard[0]["quality"], "standard")
+            self.assertEqual(third["reused_pages"], list(range(1,9)))
+            doc.new_page().insert_text((90,450),"Added")
+            for page in doc:
+                page.insert_text((90,330),"Reflow")
+            redo, mixed, _ = run(previous_review=second["page_map"], reviewed_pages="all")
+            self.assertEqual([s["quality"] for s in mixed], ["low","standard"])
+            self.assertEqual(redo["changed_pages"], list(range(1,10)))
+            self.assertEqual(redo["changed_pages"], redo["pending_pages"])
+            partial, mixed, _ = run(previous_review=first["page_map"], reviewed_pages={1,2}, pages_per_sheet=4)
+            self.assertTrue(all(s["quality"]=="standard" for s in mixed))
+            _, high, _ = run(review_quality="high")
+            self.assertEqual(high[0]["quality"], "high")
+            self.assertGreater(high[0]["pixels"], 2*sheets[0]["pixels"])
+
+    @unittest.skipUnless(pymupdf, "Requires PyMuPDF")
+    def test_rotated_crops_not_part_of_page_hash(self):
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=600, height=840)
+            page.set_rotation(90)
+            for y in (120,400):
+                page.insert_text((y, 20), "Boundary", rotate=90)
+            layout = dict(margins=(70,70,70,70))
+            first = {}
+            _, _, issues = page_review.make_previews(doc, self.root, [], layout, index=first)
+            crops = first["page_map"]["1"]["crops"]
+            self.assertEqual(len(crops), 2)
+            self.assertEqual([d["code"] for d in issues], ["W309","W309"])
+            for crop in crops:
+                self.assertTrue(Path(crop["path"]).is_file())
+                clip = pymupdf.Rect(crop["crop_pt"])
+                self.assertTrue(page.rect.contains(clip))
+                self.assertEqual(clip.x1, page.rect.x1)
+                self.assertTrue(clip.intersects(pymupdf.Rect(crop["bbox_pt"])))
+            retry = dict(layout, reviewed_pages="all", previous_review=first["page_map"])
+            Path(crops[0]["path"]).rename(self.root/"moved.png")
+            report = {}
+            with patch.object(page_review, "_crop", side_effect=OSError("crop failed")):
+                sheets, details, _ = page_review.make_previews(doc, self.root, [], retry, index=report)
+            self.assertEqual(sheets[0]["quality"], "standard")
+            self.assertFalse(report["changed_pages"])
+            self.assertEqual(report["pending_pages"], [1])
+            self.assertTrue(Path(details[0]["path"]).is_file())
+            self.assertEqual(details[0]["crops"], [])
+            retry["previous_review"] = report["page_map"]
+            self.assertFalse(page_review._confirmed(retry, 1))
+
+    @unittest.skipUnless(pymupdf, "Requires PyMuPDF")
+    def test_title_wrap_references_and_formula_fallback(self):
+        with pymupdf.open() as doc:
+            p = doc.new_page()
+            p.insert_text((85,120), "实验报\n告", fontname="china-s", fontsize=22)
+            p.insert_text((85,300), "columnlabel")
+            p.insert_text((85,560), "Source notes part one")
+            doc.new_page().insert_text((85,90), "References part two")
+            layout = dict(report_title="实验报告", pages_per_sheet=1, diagnostics=[
+                dict(code="W310", table=1, row=2, column=2, message="Formula")],
+                formula_anchors={(1,2,2): ("x", ["columnlabel"])},
+                bibliography_text=["Source notes part one","References part two"])
+            report = {}
+            _, details, issues = page_review.make_previews(doc, self.root, [], layout, index=report)
+            self.assertEqual({d["code"] for d in issues}, {"W311","W310","W301"})
+            self.assertEqual(issues[-1]["severity"], "info")
+            self.assertEqual(report["context_pages"], [1])
+            self.assertEqual(details[0]["crops"], [])
+            self.assertTrue(Path(details[0]["path"]).is_file())
+            p = doc[0]
+            p.insert_text((200,300), "longformula")
+            layout["formula_anchors"][(1,2,2)] = ("longformula", [])
+            layout.pop("report_title")
+            _, details, issues = page_review.make_previews(doc, self.root, [], layout)
+            self.assertNotIn("W311", {d["code"] for d in issues})
+            self.assertEqual(details[0]["crops"][0]["code"], "W310")

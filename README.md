@@ -111,16 +111,19 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 
 预览和交付 PDF 共用一次 LibreOffice 导出。PyMuPDF 从同一份 PDF 读取文字、图片和线条的坐标，检查分页并绘制预览。只加 `--review` 时临时 PDF 会自动清理。若 `page_cache.renderer` 为 Word，目录页码按 Word 计算，预览页码按 LibreOffice 计算。交付 DOCX 时请在 Word 核对关键页。两种引擎的实测差异见[验证记录](docs/验证记录.md)。
 
-用 `--agent --review` 构建后，打开每个 `preview` 路径。总览根据纸张宽高自动分行，页间距为 4 像素，按从左到右、从上到下的顺序阅读。保留整页和页边距。默认每张最多四页，可用 `review.pages_per_sheet` 设为 1～6 页。长文档的文件名标明页段。
+用 `--agent --review` 构建后，打开每个 `preview` 路径。总览根据纸张宽高自动分行，页间距为 4 像素，按从左到右、从上到下的顺序阅读。保留整页和页边距。默认每张 8 页，按 4 列 × 2 行排列。横向页保留比例，最后一张不足 8 页自动紧凑分行。可用 `review.pages_per_sheet` 设为 1～8 页。长文档的文件名标明页段。
 
 总览和高清图在每页左上角显示常规字重的页码。**绿色数字**表示该页没有触发自动分页警告，**红底白字**表示需重点查看。两种标记均只写入 PNG，交付文件不加标记。要额外查看某几页的高清图，可用 `--review-pages 1,3`。
 
-- **W301** 在多页文档中提示末页正文只分布在页面顶部约 30% 内。单页短文不触发此项。
+- **W301** 在多页文档中提示末页正文只分布在页面顶部约 30% 内。单页短文不触发此项。对照前一页和末页总览，识别到文献自然续排时降为提示。
 - **W303** 提示正文区域疑似空白。优先使用模板页边距，纸张尺寸无法对应时忽略顶部和底部各约 7.5%。
 - **W305** 提示图与图题跨页。对照 `page` 和 `related_page`，两页都生成高清图。通过 DOCX 的题注文字匹配下一页页首和上一页的图像位置。
 - **W306 / W308** 提示页尾标题或表题下未发现正文、图片或表格。使用 DOCX 段落样式、PDF 书签和渲染位置，排除页脚页码。
-- **W309 / W307** 分别表示超出纸面和超出版心，预览使用红框和橙框。先排查疑似裁切的 W309。每页保留最突出的越界对象。JSON 给出 `priority`、`kind`、`region`、`edge`、`excess_pt` 和 `bbox_pt`。坐标原点为左上角，单位为磅。可定位时附附近文字和源行。
-- **W310** 表示公式预计无法放入单元格，提供表号、行列、所需与分配宽度。建议复核实际页面，必要时使用横向节。
+- **W309 / W307** 分别表示超出纸面和超出版心，预览使用红框和橙框。先排查疑似裁切的 W309。同页多处越界分别输出局部图。W307 局部图中蓝色虚线标出版心边界，W309 红线标出纸面边界。JSON 给出 `priority`、`kind`、`region`、`edge`、`excess_pt` 和 `bbox_pt`。坐标原点为左上角，单位为磅。可定位时附附近文字和源行。
+- **W310** 表示公式预计无法放入单元格，提供表号、行列、所需与分配宽度。公式文字可唯一定位时裁剪所在行与相邻行。仅定位到页时回退至高清整页。没有可靠页码时按表号查总览，再用 `--review-pages` 放大。
+- **W311** 提示题目末行孤立的汉字，排除显式换行。可在继承 `default` 的项目配置里设置 `styles.title_size_pt: 20`，允许半磅值。省略时保留模板字号。
+- **W312** 提示图片受限，提供图号、源行、请求和实际宽度以及限制来源。`figure.landscape_max_width_cm` 和 `figure.portrait_max_width_cm` 分别覆盖横向节与纵向节的上限，默认沿用 `figure.max_width_cm`。
+- **W116** 表示有引用键但未指定文献库。检查同目录的 BibTeX、CSL JSON 匹配数量和 CSL 候选，按需指定 `--bibliography` 和 `--csl`。不会自动选取或加载候选文件用于排版。
 - 同页可有多条诊断。`review.flagged_pages` 列出红底页码，`review.details[].codes` 给出高清页对应的编号。自定义页框、特别浅的内容、多栏、分节或 PDF 文字无法提取时可能误报或漏报。
 - `review: ready` 和 `review: warnings` 表示预览可查看。仍需实际检查分页、图题分离、表格越界等问题。LibreOffice 和 Word 的分页可能不同。工具不为消除警告修改报告。
 
@@ -128,12 +131,16 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 
 ### 增量复核
 
+`--review-quality auto|low|standard|high` 自动开启预览，优先于项目配置 `review.quality`。默认 `auto` 使用标准总览，整组页码都有已确认的基准时使用低清。混合组含未确认页、新增页或基准局部图缺失时使用标准清晰度。低清、标准、高清的 A4 纵向页宽约为 300、600、900 像素。页面比较始终使用固定倍率的无标记像素。总览档位不影响高清整页和局部图。
+
+`review.overviews[]` 的 `quality` 和 `reason` 记录实际档位与选择原因。`review.page_map["5"].crops` 每项包含 `code`、`path`、原框 `bbox_pt` 与裁剪范围 `crop_pt`。局部图不可用时查看 `detail`。`review.context_pages` 记录需一并查看的前页。`pending_images`、`pending_pixels` 统计本轮给出的待看总览、局部及高清整页入口，`elapsed_seconds` 为预览生成时间。
+
 `review.page_map["18"]` 直接定位第 18 页所在总览和高清图，附未加标记页面的像素 SHA-256 及告警摘要。用 `--review-against 上次的build.json` 对照同一源文件，`changed_pages` 包含画面或警告变化的页，`removed_pages` 列出移除页。`--reviewed-pages 1,3` 表示已实际查看基准的第 1、3 页。只有已确认、画面和警告均相同的页面才计入 `reused_pages`。其余页面列在 `pending_pages`。未确认的页面即使没变也需复核。只有确实看过全部基准页才用 `all`。
 
 ## 命令行接口
 
 ```
-python src/mdreport.py build  <input.md> [-o <output.docx>] [--pdf] [--review] [--review-pages 1,3] [--agent | --json] [--rebuild-ref] [--profile <name|yaml>] [--toc] [--toc-depth N] [--bibliography <file>] [--csl <file>]
+python src/mdreport.py build  <input.md> [-o <output.docx>] [--pdf] [--review] [--review-quality auto|low|standard|high] [--review-pages 1,3] [--agent | --json] [--rebuild-ref] [--profile <name|yaml>] [--toc] [--toc-depth N] [--bibliography <file>] [--csl <file>]
 python src/mdreport.py doctor [--profile <name|yaml>] [--json]
 python src/mdreport.py check  <input.md> [--profile <name|yaml>] [--bibliography <file>] [--csl <file>] [--agent | --json]
 python src/mdreport.py pdf    <input.docx> [--agent | --json]
@@ -157,8 +164,10 @@ python src/mdreport.py import-template <sample.docx> --name <name> [--project <d
 | `-o, --output` | `build` | 输出路径；扩展名非 `.docx` 时自动修正。缺省为输入文件同名 `.docx` |
 | `--pdf` | `build` | 转换完成后调用 LibreOffice 导出 PDF |
 | `--review` | `build` | 生成总览、可疑页提示和对应的高清图。单独使用时不发布 PDF |
+| `--review-quality` | build | 总览清晰度，可用 `auto`、`low`、`standard`、`high`，自动启用预览 |
 | `--review-pages` | build | 指定高清页，页码从 1 开始，逗号分隔，自动启用预览 |
 | `--review-against`、`--reviewed-pages` | build | 基准日志与已实际复核的基准页码 |
+| `--caption-numbering` | build、check | `continuous` 默认连续编号，`chapter` 按有编号的标题一重新计数，覆盖 `numbering.captions` |
 | `--preflight` | build、check | 同时检查题注与占位，可分别使用 `--check-captions`、`--check-placeholders` |
 | `--page-cache` | build | `auto` 优先 Word，也可选 `word`、`libreoffice`、`off` |
 | `--agent` | build、check、pdf | 精简文本。构建时若同类源文件诊断超过 5 条，可在日志中查看完整列表 |
@@ -207,17 +216,20 @@ build 会先执行源文件检查。缺图、标题跳级、表格列数错误�
 | Markdown 元素 | 目标样式 | 附加处理 |
 |---|---|---|
 | 首个 `#` | Title（标题） | 不参与章节编号 |
-| `##` | heading 1（标题 1） | 中文序号和顿号 |
+| `##` | heading 1（标题 1） | 中文序号和顿号，段后 0.5 行 |
 | `###` | heading 2（标题 2） | 章号与节号用阿拉伯数字，如 2.2 |
 | `####` | heading 3（标题 3） | 如 2.2.1，切换上级后从 1 开始 |
-| 正文段落 | Body Text（正文文本） | 由 First Paragraph / Compact / Text Body 归位；保留首行缩进 |
-| 列表项 | Body Text + 原生编号 | 左侧和首行各缩进 1 字符，嵌套层级相对缩进 |
+| 正文段落 | Body Text（正文文本） | 保留首行缩进，正文及表格中的 Ω、Ω 使用 Times New Roman |
+| 有序列表 | Body Text + 原生编号 | 左侧和首行各缩进 1 字符，嵌套层级相对缩进 |
+| 无序列表 | 无序列表正文 + 原生项目符号 | 仿宋，圆点缩进 1 字符，正文和续行缩进 2 字符，嵌套每级增加 2 字符 |
 | `表 N　…` | Caption（表题） | 放在表格上方，随首行分页 |
 | 图片 | Captioned Figure + Caption | 居中，限制版心宽高，预留紧邻标题与图题的空间，图片跟随下方图题 |
 | 表格 | Table | 三线表，无竖线和数据行分隔线，跨页重复表头。普通行避免拆分，过高行允许跨页。小表尽量同页 |
 | 代码块 | Source Code | 保留缩进、换行与语法标识，短块尽量同页，长块允许跨页 |
 
-标题 1～3 与多级列表双向关联。常规图题、表题使用内置题注样式和简体中文 Word 的“图表”“表格”序列。单条数字引文的方括号和数字都在同一个编号项交叉引用域中。
+标题 1～3 与多级列表双向关联。常规图题与表题使用内置 Caption 样式和 `SEQ 图`、`SEQ 表` 短标签序列，正文通过 REF 引用。单条数字引文的方括号和数字都在同一个编号项交叉引用域中。
+
+用 `--caption-numbering chapter` 或在 YAML 中配置 `numbering: {captions: chapter}`，可将“五、”下的题注按顺序排成“图 5-1”“图 5-2”“表 5-1”。章节数字由有编号的标题一中的隐藏计数域提供。摘要、附录等免编号标题不占章号。复制已有题注或章节时保留域并按 F9 更新。Word 个人题注列表可能与文档不同，手工添加新章节或题注前请看[题注与交叉引用](skill/references/publishing.md#交叉引用)。
 
 标题、图片段和表题使用 Word 原生 `keepNext`，题注和短代码块使用 `keepLines`。代码允许长标识符在字符间折行，不向源代码插入额外字符。参见 [Microsoft 的 WordWrap 属性说明](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.wordwrap?view=openxml-3.0.1)。显式分页和复杂模板仍需用渲染结果复核。
 
@@ -269,6 +281,7 @@ table:
 figure:
   center: true
   max_width_cm: 15.5        # 版心 16.0 cm，预留 0.5 cm
+  # landscape_max_width_cm: 19.5  # 仅放宽横向页
 
 code:
   font: Consolas
@@ -280,7 +293,8 @@ code:
 
 review:
   page_number_corner: left  # 左上角，改为 right 则放到右上角
-  pages_per_sheet: 4        # 每张总览最多 1～6 页
+  pages_per_sheet: 8        # 每张总览最多 1～8 页
+  quality: auto             # 只影响总览图
 
 checks:
   table_caption_pattern: '^表\s*\d+'
@@ -370,4 +384,4 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.3.1。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.4.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。

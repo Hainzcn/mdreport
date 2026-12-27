@@ -29,11 +29,15 @@ python "./scripts/mdreport.py" build "D:/项目/报告.md" --profile 校内 --ag
 
 ~~~yaml
 extends: default
+styles:
+  title_size_pt: 20
 figure:
-  max_width_cm: 19.5
+  landscape_max_width_cm: 19.5
 ~~~
 
-默认使用三线表。`table.outer_border.sz` 为 12（顶线和底线各 1.5 磅），`table.header_border.sz` 为 6（表头下 0.75 磅）。不画竖线和数据行分隔线。旧项目可设 `table.borders: none` 使用内部横线模式，再用 `table.row_border` 调整行间线。普通列表左侧缩进 1 字符、首行缩进 1 字符。文献列表采用独立悬挂缩进。
+两项覆盖均可单独使用。题目字号允许半磅，省略时沿用模板。横向节和纵向节分别用 `landscape_max_width_cm` 和 `portrait_max_width_cm`，省略时使用 `max_width_cm`。实际图宽还受当前节版心及可用高度限制。W312 给出请求宽度、最终宽度和限制来源。
+
+默认使用三线表。`table.outer_border.sz` 为 12（顶线和底线各 1.5 磅），`table.header_border.sz` 为 6（表头下 0.75 磅）。不画竖线和数据行分隔线。旧项目可设 `table.borders: none` 使用内部横线模式，再用 `table.row_border` 调整行间线。有序列表左侧和首行各缩进 1 字符。无序列表使用仿宋，正文及续行左缩进 2 字符，圆点悬挂 1 字符，嵌套每级增加 2 字符。标题一段后 0.5 行。正文及表格内的 Ω、Ω 单独使用 Times New Roman，公式保留数学字体。文献列表采用独立悬挂缩进。
 
 已有参考文档时，将默认配置复制到项目并修改 reference.file。若只有样板，在项目内指定两个不同路径。
 
@@ -77,7 +81,8 @@ code:
   keep_together_max_lines: 6
 review:
   page_number_corner: left  # 右上角用 right
-  pages_per_sheet: 4        # 1～6，较长的报告可改为 6
+  pages_per_sheet: 8        # 1～8，满 8 页按 4 列 × 2 行排列
+  quality: auto             # auto / low / standard / high
 ~~~
 
-总览按页序从左到右、从上到下排列。横向、纵向和混合页面会自动分行，页间距为 4 像素。指定页和问题页仍分别生成高清图。
+总览按页序从左到右、从上到下排列。末张不足 8 页自动紧凑分行，页间距为 4 像素。命令行的 `--review-quality` 优先于 `review.quality`。自动模式下同一张总览有任意未确认页或新增页时使用标准清晰度，其余用低清。指定页和问题页仍分别生成高清图。

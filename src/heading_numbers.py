@@ -62,6 +62,30 @@ def _new_id(xml, attr):
     return max((int(n) for n in re.findall(fr'\bw:{attr}="(\d+)"', xml)), default=0) + 1
 
 
+def heading_spacing(parts, sid):
+    """Set the effective Heading 1 style, including unnumbered instances."""
+    if not sid:
+        return
+    def change(match):
+        style = match[0]
+        spacing = re.search(r'<w:spacing\b[^>]*/>', style)
+        if spacing:
+            tag = re.sub(r'\s+w:after(?:Lines|Autospacing)?="[^"]*"', "", spacing[0])
+            return style.replace(spacing[0], tag[:-2] + ' w:afterLines="50" w:after="120"/>', 1)
+        tag = '<w:spacing w:afterLines="50" w:after="120"/>'
+        if '<w:pPr>' in style:
+            return re.sub(r'(?=<w:(?:ind|contextualSpacing|mirrorIndents|jc|outlineLvl)\b|</w:pPr>)',
+                          tag, style, count=1)
+        props = f'<w:pPr>{tag}</w:pPr>'
+        if re.search(r'<w:pPr\s*/>', style):
+            return re.sub(r'<w:pPr\s*/>', props, style, count=1)
+        return re.sub(r'(?=<w:rPr\b|</w:style>)', props, style, count=1)
+
+    xml = parts["word/styles.xml"].decode("utf-8")
+    pattern = fr'<w:style\b[^>]*w:styleId="{re.escape(sid)}"[^>]*>.*?</w:style>'
+    parts["word/styles.xml"] = re.sub(pattern, change, xml, count=1, flags=re.S).encode("utf-8")
+
+
 class HeadingNumbers:
     def __init__(self, parts, options):
         self.xml = parts.get("word/numbering.xml", b"").decode("utf-8")

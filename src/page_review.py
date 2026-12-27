@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import time
 from pathlib import Path
 
 import pymupdf
@@ -12,7 +13,7 @@ else:
     from pagination import inspect_pages
 
 
-PAGES_PER_SHEET = 4
+PAGES_PER_SHEET = 8
 GAP = 4
 
 
@@ -33,7 +34,7 @@ def _place(canvas, pix, left, top, number, flagged, corner, scale):
 
 
 def _partitions(ratios):
-    """All consecutive row breaks in reading order, at most 32 layouts for six pages."""
+    """Consecutive row breaks in reading order for a partial sheet."""
     if not ratios:
         yield []
         return
@@ -42,7 +43,7 @@ def _partitions(ratios):
             yield [ratios[:end]] + rest
 
 
-def _overview_layout(rects):
+def _overview_layout(rects, quality="standard"):
     """Justify whole pages into rows without padding a missing fourth cell."""
     def score(rows):
         # Prefer similar row heights, then a sheet close to square. For example
@@ -52,12 +53,13 @@ def _overview_layout(rects):
         return (max(widths) / min(widths)) ** 2 * max(height, 1 / height)
 
     ratios = [r.width / r.height for r in rects]
-    rows = min(_partitions(ratios), key=score)
+    rows = [ratios[:4], ratios[4:]] if len(ratios) == 8 else min(_partitions(ratios), key=score)
     # Preserve the pixel budget of a 600 x 846 thumbnail in either orientation.
     area = sum(min(600 / min(r.width, r.height), 846 / max(r.width, r.height)) ** 2
                * r.width * r.height for r in rects)
     height = sum(1 / sum(row) for row in rows)
-    width = round(min(math.sqrt(area / height), 2500, 2500 / height))
+    factor = {"low": .5, "standard": 1, "high": 1.5}[quality]
+    width = round(factor * min(math.sqrt(area / height), 2500, 2500 / height))
     width = max(1, width) + (max(map(len, rows)) - 1) * GAP
     tiles = []
     y = GAP
@@ -71,7 +73,7 @@ def _overview_layout(rects):
     return width + 2 * GAP, y, tiles
 
 
-def _save_image(doc, numbers, flagged, target, corner, regions, *, detail=False):
+def _save_image(doc, numbers, flagged, target, corner, regions, *, detail=False, quality="standard"):
     rects = [doc[n - 1].rect for n in numbers]
     if detail:
         rect = rects[0]
@@ -79,7 +81,7 @@ def _save_image(doc, numbers, flagged, target, corner, regions, *, detail=False)
         w, h = math.ceil(rect.width * zoom), math.ceil(rect.height * zoom)
         tiles = [(0, 0, w, h)]
     else:
-        w, h, tiles = _overview_layout(rects)
+        w, h, tiles = _overview_layout(rects, quality)
     # A landscape page should not get a larger label than its portrait neighbor.
     scale = min(min(tile[2:]) for tile in tiles) / 600
     with pymupdf.open() as sheet:
@@ -101,10 +103,79 @@ def _save_image(doc, numbers, flagged, target, corner, regions, *, detail=False)
                     color = (0.86, 0.06, 0.10) if issue["code"] == "W309" else (0.9, 0.43, 0.0)
                     canvas.draw_rect(frame, width=max(1, zoom * .85), color=color)
         canvas.get_pixmap().save(str(target))
+    return w * h
 
 
-def make_previews(doc, directory: Path, requested, layout=None):
-    """Analyze all boundaries first, including those between two contact sheets."""
+def _crop(page, issue, target):
+    """Input rectangles are in displayed page coordinates, including rotation."""
+    box = pymupdf.Rect(issue["bbox_pt"])
+    paper = page.rect
+    visible = (box + (-1, -1, 1, 1)) & paper
+    if visible.is_empty or visible.is_infinite:
+        return None
+    # Keep nearby baselines and space outside the relevant margin. Show the
+    # full table row and adjacent rows for a matched formula.
+    if issue["code"] == "W310":
+        clip = pymupdf.Rect(0, box.y0 - 85, paper.width, box.y1 + 85) & paper
+    else:
+        clip = (visible + (-68, -60, 68, 60)) & paper
+    zoom = min(3, 2600 / max(clip.width, clip.height))
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip)
+    with pymupdf.open() as sheet:
+        canvas = sheet.new_page(width=pix.width, height=pix.height)
+        canvas.insert_image(canvas.rect, pixmap=pix)
+        transform = pymupdf.Matrix(zoom, 0, 0, zoom, -pix.x, -pix.y)
+        clipped = issue["code"] == "W309"
+        color = (0.86, 0.06, 0.10) if clipped else (0.9, 0.43, 0.0)
+        frame = ((visible * transform) + (-2, -2, 2, 2)) & canvas.rect
+        canvas.draw_rect(frame, color=color, width=2)
+        if "boundary_pt" in issue:
+            vertical = issue["edge"] in "左右"
+            pos = issue["boundary_pt"] * zoom - (pix.x if vertical else pix.y)
+            end = pix.width if vertical else pix.height
+            if not -1 <= pos <= end + 1:
+                return None
+            pos = min(max(2, pos), end-2)
+            a, b = ((pos, 0), (pos, pix.height)) if vertical else ((0, pos), (pix.width, pos))
+            canvas.draw_line(a, b, color=color if clipped else (0, .35, .85),
+                             width=3 if clipped else 1.5, dashes=None if clipped else "[7 4] 0")
+        canvas.get_pixmap().save(str(target))
+    return dict(code=issue["code"], path=str(target), bbox_pt=issue["bbox_pt"],
+                crop_pt=[round(v, 2) for v in clip], pixels=pix.width * pix.height)
+
+
+def _confirmed(layout, n):
+    before = layout.get("previous_review", {}).get(str(n))
+    confirmed = layout.get("reviewed_pages", set())
+    if not before or before.get("crop_fallback"):
+        return False
+    if not (confirmed == "all" or n in confirmed or before.get("reviewed") is True):
+        return False
+    # A missing region must be checked again. Never infer consent from an
+    # unrelated build directory or from a newly added page.
+    for crop in before.get("crops", []):
+        if not isinstance(crop, dict) or not isinstance(crop.get("path"), str):
+            return False
+        path = Path(crop["path"])
+        if layout.get("review_against") and path.parent != Path(layout["review_against"]).resolve().parent:
+            return False
+        if not path.is_file():
+            return False
+    return True
+
+
+def _quality(layout, numbers):
+    choice = layout.get("review_quality", "auto")
+    if choice != "auto":
+        return choice, "显式指定总览清晰度"
+    if all(_confirmed(layout, n) for n in numbers):
+        return "low", "本组所有页均有已复核基准"
+    return "standard", "本组含首次查看或未确认的页面"
+
+
+def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
+    """Analyze all boundaries and compare raw pixels before placing any marks."""
+    started = time.monotonic()
     count = len(doc)
     if not count:
         raise ValueError("PDF 没有页面")
@@ -114,49 +185,90 @@ def make_previews(doc, directory: Path, requested, layout=None):
     issues = inspect_pages(doc, layout)
     flagged, regions = {}, {}
     for issue in issues:
-        if "bbox_pt" in issue:
+        if issue.get("bbox_pt") and len(issue["bbox_pt"]) == 4:
             regions.setdefault(issue["page"], []).append(issue)
         for key in ("page", "related_page"):
             if key in issue:
                 flagged.setdefault(issue[key], []).append(issue["code"])
+    report = index_pages(doc, [], [], issues, layout)
+    pages = report["page_map"]
     overviews, details = [], []
     for start in range(1, count + 1, per_sheet):
         last = min(start + per_sheet - 1, count)
+        numbers = range(start, last + 1)
+        quality, reason = _quality(layout, numbers)
         name = "overview.png" if count <= per_sheet else f"overview-{start:03d}-{last:03d}.png"
-        _save_image(doc, range(start, last + 1), flagged, directory / name, corner, regions)
-        overviews.append({"first_page": start, "last_page": last, "path": str(directory / name)})
+        pixels = _save_image(doc, numbers, flagged, directory / name, corner, regions, quality=quality)
+        overviews.append(dict(first_page=start, last_page=last, path=str(directory / name),
+                              quality=quality, reason=reason, pixels=pixels))
+        for n in numbers:
+            pages[str(n)].update(overview=str(directory / name), quality=quality)
     for n in sorted(set(flagged) | set(requested)):
-        if 1 <= n <= count:
-            target = directory / f"page-{n:03d}.png"
-            _save_image(doc, [n], flagged, target, corner, regions, detail=True)
-            details.append({"page": n, "path": str(target), "codes": flagged.get(n, [])})
+        if not 1 <= n <= count:
+            continue
+        target = directory / f"page-{n:03d}.png"
+        pixels = _save_image(doc, [n], flagged, target, corner, regions, detail=True)
+        record = pages[str(n)]
+        record["detail"] = str(target)
+        for i, issue in enumerate(regions.get(n, []), 1):
+            path = directory / f"crop-{n:03d}-{i:02d}-{issue['code']}.png"
+            try:
+                crop = _crop(doc[n-1], issue, path)
+            except Exception:
+                # Rendering a small clip can fail even when the whole page succeeded.
+                crop = None
+            if crop and path.is_file():
+                record["crops"].append(crop)
+            else:
+                record["crop_fallback"] = True
+                if record["reviewed"]:
+                    report["reused_pages"].remove(n)
+                    report["pending_pages"].append(n)
+                    record["reviewed"] = False
+        details.append(dict(page=n, path=str(target), codes=flagged.get(n, []),
+                            crops=record["crops"], pixels=pixels))
+    report["pending_pages"].sort()
+    pending = set(report["pending_pages"])
+    context = {d["context_page"] for d in issues if d["page"] in pending and "context_page" in d}
+    report["context_pages"] = sorted(context)
+    visible = pending | context
+    images = [s for s in overviews if any(n in visible for n in range(s["first_page"], s["last_page"]+1))]
+    for d in details:
+        if d["page"] in pending:
+            images.extend(d["crops"])
+        if d["page"] in pending or d["page"] in requested:
+            images.append(d)
+    report.update(quality=layout.get("review_quality", "auto"), pending_images=len(images),
+                  pending_pixels=sum(i["pixels"] for i in images),
+                  elapsed_seconds=round(time.monotonic()-started, 3))
+    if index is not None:
+        index.update(report)
     return overviews, details, issues
 
 
 def index_pages(doc, overviews, details, issues, layout):
     """Diff one-based pages, independently of the current contact sheet layout."""
     old = layout.get("previous_review", {})
-    confirmed = layout.get("reviewed_pages", set())
     sheets = {n: group["path"] for group in overviews
               for n in range(group["first_page"], group["last_page"] + 1)}
-    zooms = {item["page"]: item["path"] for item in details}
+    zooms = {item["page"]: item for item in details}
     pages, changed, reused, pending = {}, [], [], []
     for n, page in enumerate(doc, 1):
-        # Fixed pixel density, no review marks. Include the shape in the hash.
         pix = page.get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5), alpha=False)
         digest = hashlib.sha256(f"{pix.width}x{pix.height}:".encode())
         digest.update(pix.samples_mv)
         warnings = [d for d in issues if n in (d["page"], d.get("related_page"))]
         signature = hashlib.sha256(json.dumps(warnings, sort_keys=True).encode()).hexdigest()
         before = old.get(str(n), {})
-        same = (before.get("sha256") == digest.hexdigest() and before.get("warnings_sha256") == signature)
+        same = before.get("sha256") == digest.hexdigest() and before.get("warnings_sha256") == signature
         if not same:
             changed.append(n)
-        reuse = same and (confirmed == "all" or n in confirmed or before.get("reviewed") is True)
+        reuse = same and _confirmed(layout, n)
         (reused if reuse else pending).append(n)
-        pages[str(n)] = dict(overview=sheets[n], detail=zooms.get(n), sha256=digest.hexdigest(),
-                             warnings_sha256=signature, codes=[d["code"] for d in warnings],
-                             reviewed=reuse)
+        detail = zooms.get(n, {})
+        pages[str(n)] = dict(overview=sheets.get(n), detail=detail.get("path"), sha256=digest.hexdigest(),
+                             crops=detail.get("crops", []), warnings_sha256=signature,
+                             codes=[d["code"] for d in warnings], reviewed=reuse)
     removed = sorted(int(key) for key in old if key not in pages)
     return dict(page_map=pages, changed_pages=changed, removed_pages=removed, reused_pages=reused,
                 pending_pages=pending)
