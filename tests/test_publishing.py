@@ -53,7 +53,7 @@ class Publishing(unittest.TestCase):
         return data
 
     def test_packaged_pagination(self):
-        data = self.run_cli("page-breaks.md", "--profile", "academic", "--page-cache", "off",
+        data = self.run_cli("page-breaks.md", "--page-cache", "off",
                             "--bibliography", "sources.bib", "--toc")
         self.assertEqual(data["features"]["sections"], 1)
         headings = ["".join(t.text or "" for t in p.iter(W+"t")) for p in self.doc.iter(W+"p")
@@ -171,7 +171,9 @@ class Publishing(unittest.TestCase):
             text = "".join(page.get_text() for page in pdf)
             self.assertEqual(text.count("计算方法"), 2)
             self.assertEqual(text.count("数据质量"), 1)
-            self.assertGreaterEqual(len(pdf[0].get_links()), 3)
+            self.assertEqual(len(pdf), 3)
+            self.assertIn("目录", pdf[1].get_text())
+            self.assertGreaterEqual(len(pdf[1].get_links()), 3)
 
     @unittest.skipUnless(pymupdf and os.environ.get("MDREPORT_RENDER_TESTS") == "1",
                          "Set MDREPORT_RENDER_TESTS=1 for LibreOffice")

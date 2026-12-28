@@ -32,7 +32,7 @@ Markdown → 源文件检查 → Pandoc → 样式后处理 → 结构校验 →
 | PyMuPDF | 1.28.2（已验证） | 读取页数、生成预览和页面提示 | `python -m pip install pymupdf`，导出 PDF 本身无需它 |
 | Microsoft Word 和 pywin32 | Windows 下可选 | 更新目录、页码并原生导出 PDF | 安装 Word，在同一 Python 执行 `python -m pip install pywin32` |
 
-不需要页码缓存时可用 `--page-cache off` 跳过分页。基础 DOCX 构建不依赖 Office。
+不需要页码缓存时可用 `--page-cache off` 跳过页码计算。[语义分页](#语义分页)规则仍会写入 DOCX。基础 DOCX 构建不依赖 Office。
 
 ## 安装与部署
 
@@ -116,7 +116,9 @@ python src/mdreport.py build tests/fixtures/numbering.md --toc --pdf --agent --r
 
 ### 语义分页
 
-`default` 保持紧凑，普通标题自然续排。`academic` 从 v2.10.0 起将自动目录、中文摘要和英文摘要各自独立排版，参考文献、附录和致谢另起一页。题目和姓名行留在目录之前，因此启用独立目录时通常会有一张题目页。只需旧版学术模板的字体和行距时，用项目 YAML 继承 `academic` 并设置 `pagination: {enabled: false}`。
+从 v2.10.0 起，`default` 和 `academic` 都默认自动分页。`--toc` 生成的目录、中文摘要和英文摘要各自独立排版，参考文献、附录和致谢另起一页。普通章节自然续排。题目和姓名行留在目录之前，因此启用目录时通常会有一张题目页。
+
+沿用旧版的连续排版时，在项目 YAML 中继承所选模板并设置 `pagination: {enabled: false}`。只想让目录与正文连续排版时，改用 `pagination: {toc_own_page: false}`，摘要等章节仍按各自的规则分页。
 
 要让下一段换页，在正文顶层独占一段写 `\newpage` 或 `\pagebreak`，前后留空行。只需分页时无需分节。普通段落和标题使用 Word 原生“段前分页”，新页不增加空行，页码连续。已在页首的段落不会再多翻一页。
 
@@ -144,7 +146,7 @@ python src/mdreport.py build tests/fixtures/numbering.md --toc --pdf --agent --r
 属性可以和书签及编号属性合写，如 `## 前言 {#intro .unnumbered .page-before}`。章节在下一个同级或更高级标题前结束。文首、文末和重复的分页请求会合并或略过，已有分节处不重复换页。使用 `--bibliography` 时，自动生成的参考文献也算后续内容。分页示例见[样稿](tests/fixtures/page-breaks.md)。
 
 ~~~powershell
-python src/mdreport.py build tests/fixtures/page-breaks.md --profile academic --toc --bibliography sources.bib --review -o dist/pages.docx
+python src/mdreport.py build tests/fixtures/page-breaks.md --toc --bibliography sources.bib --review -o dist/pages.docx
 ~~~
 
 以下项目配置适合需要题目独占首页、每章另起一页的长报告。自动规则匹配 Word 标题一，标题名单忽略空格和英文大小写，附录可以带序号和说明。可用 `doctor --profile 项目.yaml --json` 检查 `pagination`。
@@ -152,15 +154,11 @@ python src/mdreport.py build tests/fixtures/page-breaks.md --profile academic --
 ~~~yaml
 extends: default
 pagination:
-  enabled: true
   title_page: true
-  toc_own_page: true
   chapter_page_before: true
-  own_page_titles: [摘要, Abstract]
-  page_before_titles: [参考文献, References, 附录, Appendix, 致谢]
 ~~~
 
-`title_page` 将题目与紧随的信息行放在一起。`toc_own_page` 仅在生成目录时生效。关闭 `enabled` 只停用模板自动规则。标题属性优先于本标题的模板规则，显式换页与分节始终有效。`.no-page-break` 与同一标题的其他分页属性冲突时报告 E113。
+`title_page` 将题目与紧随的信息行放在一起。`toc_own_page` 仅在生成目录时生效。`own_page_titles` 指定独立排版的章节，`page_before_titles` 指定另起一页的标题。自定义名单会替换[默认名单](src/profile.yaml)，写 `[]` 可清空。关闭 `enabled` 只停用模板自动规则。标题属性优先于本标题的模板规则，显式换页与分节始终有效。`.no-page-break` 与同一标题的其他分页属性冲突时报告 E113。
 
 有分页请求时，`build.json` 的 `trace.page_breaks` 记录原因、目标标题和是否合并到已有分节。`--review` 在能确认分页意图时将 W320 和 W301 降为信息，独立章节仅在末页豁免留白比例检查。`review.page_map` 的 `whitespace_exemption` 可为 `cover`、`toc` 或 `independent`。重复标题和复杂排版可能使识别失效。疑似空白页仍检查 W303。
 

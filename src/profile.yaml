@@ -25,10 +25,10 @@ styles:
 pagination:
   enabled: true
   title_page: false
-  toc_own_page: false
+  toc_own_page: true
   chapter_page_before: false
-  own_page_titles: []
-  page_before_titles: []
+  own_page_titles: [摘要, Abstract]
+  page_before_titles: [参考文献, References, 附录, Appendix, 致谢, Acknowledgments, Acknowledgements]
 
 numbering:
   captions: continuous       # chapter 按有编号的标题一重置为 图 5-1、表 5-1

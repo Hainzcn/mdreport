@@ -11,7 +11,7 @@
 | 代码 | 9 磅、高亮 | 10 磅、无高亮 |
 | 表格 | 三线表、按文本和公式分配版心宽度 | 同 default |
 
-`default` 适合紧凑报告。`academic` 还会自动分页，交付前核对题目、目录、摘要和文献所在页。
+两个模板都默认自动分页。交付前核对题目、目录、摘要和文献所在页。
 
 ~~~powershell
 python "./scripts/mdreport.py" profiles --project "D:/项目"
@@ -20,7 +20,7 @@ python "./scripts/mdreport.py" build "D:/项目/报告.md" --profile default
 
 ## 自动分页
 
-项目 YAML 的 `pagination` 控制报告结构。`default` 各开关除 `enabled` 外均为 `false`，两个标题列表为空。以下示例继承学术模板，并额外让题目与紧随的信息行单独放在首页，每章另起一页。
+项目 YAML 的 `pagination` 控制报告结构。`default` 和 `academic` 默认开启 `enabled` 和 `toc_own_page`，让 `--toc` 生成的目录独立排版。普通章节自然续排。以下示例继承学术模板，并额外让题目与紧随的信息行单独放在首页，每章另起一页。
 
 ~~~yaml
 extends: academic
@@ -29,7 +29,7 @@ pagination:
   chapter_page_before: true
 ~~~
 
-`academic` 开启 `toc_own_page`，`--toc` 生成的目录独立排版。`own_page_titles` 包含摘要和 Abstract。`page_before_titles` 包含参考文献、附录、致谢及英文名称，适用于自动文献标题。按 Word 标题一匹配，忽略空白与英文大小写，附录可带序号或说明。覆盖名单时填写完整列表。只需学术版式时用 `pagination: {enabled: false}` 关闭自动分页，源稿[分页属性与指令](publishing.md#分页)仍生效。用 `doctor --profile 项目.yaml --json` 核对。
+`own_page_titles` 包含摘要和 Abstract，各自独立排版。`page_before_titles` 包含参考文献、附录、致谢及英文名称，自动生成的参考文献也会另起一页。按 Word 标题一匹配，忽略空白与英文大小写，附录可带序号或说明。覆盖名单时填写完整列表。用 `pagination: {enabled: false}` 关闭自动分页，源稿[分页属性与指令](publishing.md#分页)仍生效。用 `doctor --profile 项目.yaml --json` 核对。
 
 ## 个人复核偏好
 

@@ -62,21 +62,29 @@ class PageBreaks(unittest.TestCase):
     def test_nested_range_and_numbering(self):
         text = ("# 报告\n\n开头。\n\n## 甲 {#a .page-after}\n\n正文。\n\n### 乙 {.own-page}\n\n乙内容。"
                 "\n\n#### 丙\n\n丙内容。\n\n### 丁\n\n丁内容。\n\n## 戊 {.unnumbered .page-before}\n\n见[](#a)。")
-        self.assertEqual(self.build(text, "--toc"), ["乙","丁","戊"])
+        self.assertEqual(self.build(text, "--toc"), ["目录","开头。","乙","丁","戊"])
         self.assertEqual(self.data["features"]["toc_entries"], 5)
         self.assertEqual(self.log["trace"]["page_breaks"][-1]["reasons"], ["after","before"])
         self.assertIn("一、甲", self.log["trace"]["toc_headings"])
         self.assertIn("见甲。", label(self.doc))
         self.assertEqual(self.build("# 报告\n\n## 说明 {.page-after}\n\n结尾。"), [])
 
-    def test_academic_and_compact(self):
+    def test_bundled_profiles_and_opt_out(self):
         text = (ROOT/"tests/fixtures/page-breaks.md").read_text(encoding="utf8")
         args = ("--toc","--bibliography","sources.bib")
-        self.assertEqual(self.build(text, *args), ["测量结果"])
-        self.assertEqual(self.build(text, *args, "--profile","academic"),
-                         ["目录","摘要","测量方法","测量结果","附录 A　记录","参考文献"])
-        self.assertEqual(self.data["features"]["bibliography_entries"], 1)
-        self.assertEqual(len(list(self.doc.iter(W+"sectPr"))), 1)
+        for profile in ((), ("--profile","academic")):
+            with self.subTest(profile=profile):
+                self.assertEqual(self.build(text, *args, *profile),
+                                 ["目录","摘要","测量方法","测量结果","附录 A　记录","参考文献"])
+                self.assertEqual(self.data["features"]["bibliography_entries"], 1)
+                self.assertEqual(len(list(self.doc.iter(W+"sectPr"))), 1)
+        self.assertEqual(self.build(text, *args, *self.profile("  enabled: false")), ["测量结果"])
+
+    def test_default_keeps_ordinary_chapters_together(self):
+        text = "# 题目\n\n## 方法\n\n正文。\n\n## 结论\n\n正文。"
+        self.assertEqual(self.build(text), [])
+        self.assertEqual(self.build(text, "--toc"), ["目录","方法"])
+        self.assertEqual(self.build(text, "--toc", *self.profile("  toc_own_page: false")), [])
 
     def test_title_page_and_overrides(self):
         text = "# 题目\n\n姓名：示例\n\n## 甲\n\n第一段\n\n## 乙 {.no-page-break}\n\n第二段\n\n## 丙\n\n第三段"
@@ -121,7 +129,8 @@ class PageBreaks(unittest.TestCase):
         self.assertEqual(self.build(text, "--profile", "academic"), ["摘 要", "ABSTRACT", "内容", "References", "致谢"])
         events = self.log["trace"]["page_breaks"]
         self.assertEqual(events[1]["reasons"], ["template_after", "template_own"])
-        self.assertEqual(self.build(text, *self.profile("  page_before_titles: [内容]\n")), ["内容"])
+        self.assertEqual(self.build(text, *self.profile("  page_before_titles: [内容]\n")),
+                         ["摘 要", "ABSTRACT", "内容"])
 
     def test_raw_break_and_heading_do_not_stack(self):
         text = ('# 题目\n\n开头。\n\n~~~{=openxml}\n<w:p><w:r><w:br w:type="page"/></w:r></w:p>\n~~~'
@@ -163,9 +172,9 @@ class PageBreaks(unittest.TestCase):
             data = cli(self.path,*self.profile("  "+options),command="check",code=1)
             self.assertEqual(data["diagnostics"][0]["code"],"E201")
 
-    def rendered(self, engine):
+    def rendered(self, engine, *profile):
         text = (ROOT/"tests/fixtures/page-breaks.md").read_text(encoding="utf8")
-        self.build(text, "--toc","--profile","academic","--bibliography","sources.bib",
+        self.build(text, "--toc", *profile, "--bibliography","sources.bib",
                    "--review","--pdf","--renderer",engine,"--page-cache",engine)
         with pymupdf.open(self.data["pdf"]) as doc:
             self.assertEqual(len(doc), 7)
@@ -178,7 +187,9 @@ class PageBreaks(unittest.TestCase):
     @unittest.skipUnless(pymupdf and os.getenv("MDREPORT_WORD_TESTS")=="1", "Requires Word")
     def test_word(self):
         self.rendered("word")
+        self.rendered("word", "--profile", "academic")
 
     @unittest.skipUnless(pymupdf and os.getenv("MDREPORT_RENDER_TESTS")=="1", "Requires LibreOffice")
     def test_writer(self):
         self.rendered("libreoffice")
+        self.rendered("libreoffice", "--profile", "academic")
