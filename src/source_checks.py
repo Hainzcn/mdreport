@@ -4,47 +4,71 @@ import re
 from collections import defaultdict
 from urllib.parse import unquote
 
+if __package__:
+    from . import markdown_checks
+else:
+    import markdown_checks
+
 IMAGE = re.compile(r'(?<!\\)!\[([^\]]*)\]\((<[^>]+>|(?:[^()]|\([^()]*\))+)\)(?:\{([^}]*)\})?')
 ID = re.compile(r'(?:^|\s)#([^\s{}]+)')
 LABEL = re.compile(r'^(图|表)\s*((?:[A-Za-z]|\d+)[.-])?(\d+)(?=\s|[:：]|$)')
-FENCE = re.compile(r'^ {0,3}(\x60{3,}|~{3,})(.*)$')
+BLOCK = re.compile(
+    r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$|(?P<comment><!--)|"
+    r"(?P<escape>\\[\\`<])|(?P<ticks>`+)", re.M)
 MERMAID = re.compile(r'\b(?:mermaid|flowchart|graph\s+(?:TD|LR|TB|BT|RL))\b', re.I)
 UNITS = {"cm": 1, "mm": .1, "in": 2.54, "pt": 2.54 / 72, "px": 2.54 / 96}
 
 
-def _lines(lines, result):
-    fence, comment, diagram = None, None, False
-    for i, line in enumerate(lines, 1):
-        if fence:
-            if re.fullmatch(r" {0,3}" + fence[0] + "{" + str(len(fence)) + r",}\s*", line):
-                fence = None
-            continue
-        match = FENCE.match(line) if comment is None else None
-        if match:
-            fence = match[1]
-            if re.match(r'[\s{.]*mermaid\b', match[2], re.I):
+def mask_blocks(lines, result):
+    """Share the original offsets across metadata, table and prose checks."""
+    if not lines:
+        return []
+    text = "\n".join(lines)
+    chars = list(text)
+    front = re.match(r"---[ \t]*\n(?!\s*\n)[\s\S]*?^(?:---|\.\.\.)[ \t]*$", text, re.M)
+    pos = front.end() if front else 0
+    chars[:pos] = re.sub(r"[^\n]", " ", text[:pos])
+    i = 1 + text.count("\n", 0, pos)
+    while True:
+        match = BLOCK.search(text, pos)
+        if not match:
+            break
+        start, end = match.span()
+        i += text.count("\n", pos, start)
+        if match["fence"]:
+            fence = match["fence"]
+            if re.match(r'[\s{.]*mermaid\b', match["info"], re.I):
                 result.issue("W114", "Mermaid 将作为代码显示。请把源码保存为 .mmd，渲染成 PNG 后作为带图题的图片插入。", line=i)
+            closing = re.compile(r"^ {0,3}" + fence[0] + "{" + str(len(fence)) + r",}[ \t]*$", re.M)
+            close = closing.search(text, end)
+            if not close:
+                result.issue("E101", "代码围栏未闭合，请补齐结束围栏。", line=i)
+            end = close.end() if close else len(text)
+        elif match["comment"]:
+            close = text.find("-->", end)
+            if close != -1:
+                content = text[end:close]
+                tail = text[close+3:].partition("\n")[0]
+                if (MERMAID.search(content) and content.rsplit("\n", 1)[-1].strip()
+                        and (tail.strip() or "\n" in content)):
+                    result.issue("E110", "HTML 注释中的 Mermaid 箭头会提前结束注释。请外置 .mmd 或使用代码围栏。", line=i)
+            end = close + 3 if close != -1 else len(text)
+        elif match["ticks"]:
+            # A code span ends at a run of exactly the opening length.
+            closing = re.compile(r"(?<!`)" + match["ticks"] + r"(?!`)|\n[ \t]*\n")
+            close = closing.search(text, end)
+            if not close or close[0].startswith("\n"):
+                pos = end
+                continue
+            end = close.end()
+        else:
+            pos = end
             continue
-        # Only scan comments in actual Markdown, including multiline comments.
-        # A Mermaid arrow can close a comment before the intended terminator.
-        line = re.sub(r"(\x60+).*?\1", "", line)
-        visible = []
-        while comment is not None or "<!--" in line:
-            if comment is None:
-                before, _, line = line.partition("<!--")
-                visible.append(before)
-                comment, diagram = i, False
-            content, end, line = line.partition("-->")
-            diagram = diagram or bool(MERMAID.search(content))
-            if not end:
-                break
-            if diagram and content.strip() and (line.strip() or comment != i):
-                result.issue("E110", "HTML 注释中的 Mermaid 箭头会提前结束注释。请外置 .mmd 或使用代码围栏。",
-                             line=comment)
-            comment = None
-        line = "".join(visible) + line
-        if line.strip():
-            yield i, line.strip()
+        fill = "\0" if match["ticks"] else " "
+        chars[start:end] = re.sub(r"[^\n]", fill, text[start:end])
+        i += text.count("\n", start, end)
+        pos = end
+    return "".join(chars).split("\n")
 
 
 def _check_captions(entries, result, chapter_lines=()):
@@ -81,13 +105,16 @@ def _check_captions(entries, result, chapter_lines=()):
             last = n
 
 
-def inspect_source(info, cfg, result):
-    lines = info["lines"]
+def inspect_source(info, cfg, result, reader):
+    info["table_starts"] = markdown_checks.inspect(info["masked"], reader, result)
     opt = result.layout
     opt.update(table_lines=info["table_starts"], image_requests=[], source_lines=[])
     placeholders = {name: [] for name in ("【待填】", "附图占位")}
     seen, captions = {}, []
-    for i, line in _lines(lines, result):
+    for i, masked in enumerate(info["masked"], 1):
+        line = masked.replace("\0", "").strip()
+        if not line:
+            continue
         opt["source_lines"].append((i, line))
         for group in re.findall(r'(?<!\\)\{([^{}]*)\}', re.sub(r'(?<!\\)\$[^$]*\$', '', line)):
             for key in ID.findall(group):

@@ -435,7 +435,10 @@ class PageChecks(Workspace):
                      "Set MDREPORT_RENDER_TESTS=1 for the LibreOffice integration suite")
 class RenderedReports(Workspace):
     def test_equation_alignment_and_chapter_numbers(self):
-        self.build(EQUATIONS, "--review", "--pdf", "--caption-numbering", "chapter")
+        # These tolerances describe Writer. Word wraps the long formula differently.
+        self.build(EQUATIONS, "--review", "--pdf", "--caption-numbering", "chapter",
+                   "--renderer", "libreoffice")
+        self.assertEqual(self.result["renderer"]["name"], "LibreOffice")
         rows = self.result["review"]["equations"]
         self.assertEqual([r["label"] for r in rows], ["(1-1)", "(1-2)", "(1-3)", "(2-1)"])
         self.assertEqual([r["split"] for r in rows], [False, False, True, False])

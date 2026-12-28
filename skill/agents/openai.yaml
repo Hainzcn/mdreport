@@ -1,4 +1,4 @@
 interface:
-  display_name: "Markdown 报告导出"
-  short_description: "将中文 Markdown 报告排版为含可编辑公式、图表和题注的 Word 文档"
-  default_prompt: "使用 $mdreport 将当前 Markdown 报告导出为 Word 并检查结果。"
+  display_name: "Markdown 报告撰写与导出"
+  short_description: "根据材料撰写、润色或检查中文报告，按模板导出 Word 和 PDF"
+  default_prompt: "使用 $mdreport 将 Markdown 报告按模板导出为 Word 文档并预览版式。"

@@ -1,6 +1,6 @@
 # mdreport
 
-Markdown 报告导出工具。将 Markdown 源文件转换为 Word 文档，按模板排版。可选择交付 PDF、生成带页码的 PNG 总览，或同时完成两项工作。支持项目模板、目录、交叉引用、本地参考文献与横竖分节。
+mdreport 帮助智能体根据材料撰写中文 Markdown 报告、按指定范围润色或只读检查。命令行工具将已有 Markdown 按模板排版为 Word 文档，可同时交付 PDF 和带页码的 PNG 总览。支持项目模板、目录、交叉引用、本地参考文献与横竖分节。
 
 ## 概述
 
@@ -69,6 +69,22 @@ python src/mdreport.py build report.md --pdf --review --json  # 交付两种格�
 ```
 
 输出文件默认与源文件同目录、同名。只需其中一种工作流时执行对应的一条命令。
+
+### 撰写、润色、转换与检查
+
+[技能入口](skill/SKILL.md)提供导出命令和可直接构建的 Markdown 示例。标题、图表和公式的写法见[输入约定](skill/references/syntax.md)与[转义规则](skill/references/escaping.md)。新写或润色正文时参考[中文表达](skill/references/language.md)。仅转换时保留原稿，只需检查时执行 `check`。
+
+下面的[合成样稿](tests/fixtures/writing-valid.md)自带含空格路径的图片、公式和引用。在仓库根目录运行以下命令。安装后将 `src/mdreport.py` 换成技能目录下的 `scripts/mdreport.py`，输入路径换成实际稿件。
+
+~~~powershell
+python -B src/mdreport.py check tests/fixtures/writing-valid.md --check-escaping --check-language --json
+python -B src/mdreport.py build tests/fixtures/writing-valid.md -o dist/示例.docx --preflight --check-language --agent
+python -B src/mdreport.py check dist/示例.docx --agent
+~~~
+
+`check` 与 `build` 共用只读检查。`--preflight` 检查题注、占位和转义。`--check-language` 仅提示部分聊天残留和相邻重复句。随包的中文表达规范保留 Humanizer-zh 的六组 31 条规则和对照示例，供撰写与润色时参考。程序不会按词表替换专业术语。打包和运行无需安装 Humanizer-zh，详见[来源与版本](skill/references/language.md#来源与维护)和[MIT 许可](skill/licenses/Humanizer-zh.txt)。
+
+可用 `python -B src/mdreport.py check tests/fixtures/writing-errors.md --preflight --check-language --agent` 观察诊断。第 11 行多出一列，原有 E101 仍使命令返回 1。第 13 行的 W118、第三行的 I120 和第五行的 I121 分别定位疑似未闭合公式、交互残留和重复句。新增提示本身不阻止导出。复杂嵌套、非默认 reader 或未标明的引文可能漏报或误报。请用相同配置核对导出件中的字符、列数、公式和跳转，回到材料核实结论。
 
 ### 多级标题编号
 
@@ -147,9 +163,10 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 ## 命令行接口
 
 ```
-python src/mdreport.py build  <input.md> [-o <output.docx>] [--pdf] [--review] [--review-quality auto|low|standard|high] [--review-pages 1,3] [--agent | --json] [--rebuild-ref] [--profile <name|yaml>] [--toc] [--toc-depth N] [--bibliography <file>] [--csl <file>]
+python src/mdreport.py build  <input.md> [-o <output.docx>] [--preflight] [--check-escaping] [--check-language] [--pdf] [--review] [--review-quality auto|low|standard|high] [--review-pages 1,3] [--agent | --json] [--rebuild-ref] [--profile <name|yaml>] [--toc] [--toc-depth N] [--bibliography <file>] [--csl <file>]
 python src/mdreport.py doctor [--profile <name|yaml>] [--json]
-python src/mdreport.py check  <input.md> [--profile <name|yaml>] [--bibliography <file>] [--csl <file>] [--agent | --json]
+python src/mdreport.py check  <input.md> [--preflight] [--check-escaping] [--check-language] [--profile <name|yaml>] [--bibliography <file>] [--csl <file>] [--agent | --json]
+python src/mdreport.py check  <input.docx> [--agent | --json]
 python src/mdreport.py pdf    <input.docx> [--agent | --json]
 python src/mdreport.py styles [template.docx] [--profile <name|yaml>] [--json]
 python src/mdreport.py profiles [--project <dir>] [--json]
@@ -176,7 +193,9 @@ python src/mdreport.py import-template <sample.docx> --name <name> [--project <d
 | `--review-pages` | build | 指定高清页，页码从 1 开始，逗号分隔，自动启用预览 |
 | `--review-against`、`--reviewed-pages` | build | 基准日志与已实际复核的基准页码 |
 | `--caption-numbering` | build、check | `continuous` 默认连续编号，`chapter` 按有编号的标题一重新计数，覆盖 `numbering.captions` |
-| `--preflight` | build、check | 同时检查题注与占位，可分别使用 `--check-captions`、`--check-placeholders` |
+| `--preflight` | Markdown 的 build、check | 同时检查题注、占位和转义，可分别用 `--check-captions`、`--check-placeholders`、`--check-escaping` |
+| `--check-escaping` | Markdown 的 build、check | 按原行提示公式分隔符和管线表疑点。可与 `--preflight` 合用，不重复报告 |
+| `--check-language` | Markdown 的 build、check | 只提示可见中文正文中的部分交互残留和相邻重复句 |
 | `--page-cache` | build | `auto` 优先 Word，也可选 `word`、`libreoffice`、`off` |
 | `--agent` | build、check、pdf | 精简文本。构建时若同类源文件诊断超过 5 条，可在日志中查看完整列表 |
 | `--json` | 所有子命令 | 标准输出只返回一个 JSON 对象。与 `--agent` 互斥 |
@@ -205,7 +224,7 @@ python /path/to/src/mdreport.py build report.md
 
 ## 输入约定
 
-build 会先执行源文件检查。缺图、标题跳级、表格列数错误或未闭合的代码围栏会阻止导出。表题数量和位置异常只提示复核。
+build 会先执行源文件检查。缺图、标题跳级、标准管线表数据行列数错误或未闭合的代码围栏会阻止导出。表题数量和位置异常只提示复核。
 
 | 元素 | 写作要求 | 违反后果 |
 |---|---|---|
@@ -392,4 +411,10 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.5.1。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.6.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+
+## 许可证
+
+mdreport 的原创代码和文档采用 [MIT 许可证](LICENSE)，版权归 Hainzcn 所有。允许商用、修改和再分发，分发副本或实质性部分时须保留版权和许可声明。
+
+[中文表达规范](skill/references/language.md)包含改编自 Humanizer-zh 的内容，保留[原作者的版权和 MIT 许可声明](skill/licenses/Humanizer-zh.txt)。安装包分别提供 `LICENSE` 和 `licenses/Humanizer-zh.txt`。

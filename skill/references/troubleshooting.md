@@ -2,6 +2,14 @@
 
 使用与 build 相同的脚本路径。先用 `doctor` 检查必需依赖和预览能力。自定义配置时带上相同的 `--profile`。用 `check 报告.md` 单独检查源文件，`styles` 列出模板样式。
 
+~~~powershell
+python "./scripts/mdreport.py" check "报告.md" --check-escaping --check-language --json
+python "./scripts/mdreport.py" build "报告.md" --preflight --check-language --agent
+python "./scripts/mdreport.py" check "报告.docx" --agent
+~~~
+
+`--preflight` 合并题注、占位和转义检查，不开启语言提示。`--check-escaping` 可单独使用，重复传参只检查一次。`--check-language` 只定位少数表达疑点。这些选项仅用于 Markdown 的 `check` 和 `build`。检查 DOCX 时去掉它们，保留书签核对。按原稿行号 `line` 查看 `diagnostics` 或 `build.json`。检查不写回原稿。
+
 构建退出码 0 表示交付件已生成，仍需看 `review` 状态。1 表示检查或构建失败，2 可能表示 DOCX 已生成但所需 PDF 失败，或参数用法有误。以本次路径为准。详细日志见 `log` 所指的 build.json，按文档和构建批次隔离。
 
 预览状态 `not_requested` 表示未请求，`not_run` 表示未进入渲染，`unavailable` 表示缺少依赖，`failed` 表示生成失败。这些情况下不可复用旧预览。`ready` 和 `warnings` 均表示有预览待查看。总览和问题页路径也可从 JSON 的 `review.overviews` 和 `review.details` 读取。
@@ -9,13 +17,17 @@
 | 编号 | 处理 |
 |---|---|
 | E101 | 按行号修复标题跳级、图片缺失、表格列数或未闭合的代码围栏。 |
-| W101 | 检查表题位置、图片大小或独立公式。无编号清单表可保留。 |
+| W101 | 检查表题位置、图片大小或独立公式。无编号清单表可保留。启用转义检查后，未配对的独立公式改用 W118 报告一次。 |
 | E105 | 源文件重复标识同时报告两处行号。缺失链接请核对 `{#id}`、`[](#id)`。已编辑的 Word 文件可用 `check 文件.docx` 检查失效书签。 |
 | E110 | 将放在 HTML 注释中的 Mermaid 移到 .mmd 或代码围栏。 |
 | E111 | 请使用同一 Markdown 上一次成功预览的 build.json。只指定实际查看过的基准页码。 |
 | W111 / W112 / W113 | 分别检查重复、乱序和缺号。独立说明可能与图片题注重复，先核实再修改。 |
 | W114 / W115 | Mermaid 将以代码呈现。占位统计在 JSON 的 `lines` 中列出每次出现的行号。 |
 | I117 | 发现项目模板候选。只在确认适用时传入 `--profile`。 |
+| W118 | 核对 `$$` 是否在同一段成对出现，以及明显含 TeX 语法的行内公式是否闭合。金额可写 `\$50`，见[转义规则](escaping.md)。 |
+| W119 | 核对管线表分隔行或省略外侧竖线的表格。逐列比较表头、横线和数据。标准管线表数据行列数不符仍为 E101。 |
+| I120 | 可能残留问候、代写说明或继续改稿的提议。先排除引语、话术样本，再按授权范围处理。 |
+| I121 | 相邻中文句子完全相同。请对照前句核实重复是否有意，保留必要的步骤和术语。 |
 | I313 / W407 | I313 记录试排后的字号变化。W407 表示试排失败，保留原字号，检查所选渲染引擎和 PyMuPDF。 |
 | W116 | 有引用键但未指定文献库。按匹配数量核对同目录候选文件，再指定 `--bibliography` 和可选的 `--csl`。 |
 | E106 | 对照引用键、文献库条目和 CSL 文件。两个文件路径均以 Markdown 所在目录为基准。 |
@@ -52,3 +64,5 @@
 | W410 | 缓存来自 LibreOffice，Word 分页可能不同。交付 Word 时优先使用 `--page-cache word`。 |
 
 同一页可能有多条诊断。`review.flagged_pages` 列出所有红底页码，`review.details[].codes` 给出每张高清图关联的警告。单独请求的正常高清页仍为绿色数字。多栏、装饰图形、特殊页眉页脚和无法提取的文字会影响判断。
+
+W118、W119 和两项语言提示均不阻断导出。检查器按常用 Markdown 语法识别上下文，不完整模拟 Pandoc。复杂嵌套、自定义 reader、未标明的引文和跨段改写需人工核实。不会根据单个金额符号、普通下划线或顺序词判错。事实、归因、语气和因果关系按[中文表达](language.md)对照材料判断。

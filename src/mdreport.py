@@ -32,6 +32,7 @@ from rendering import find_soffice, render, title_probe, tool_version  # noqa: E
 from reporting import BuildError, Result  # noqa: E402
 
 DEFAULT_PROFILE = profiles.DEFAULT
+DEFAULT_READER = "markdown+pipe_tables+tex_math_dollars+implicit_figures"
 
 try:
     import yaml
@@ -188,7 +189,7 @@ def run_pandoc(md: Path, out: Path, ref: Path, raw: dict, result: Result):
     p = raw.get("pandoc", {})
     cmd = [
         "pandoc", str(md),
-        "-f", p.get("from", "markdown+pipe_tables+tex_math_dollars+implicit_figures"),
+        "-f", p.get("from", DEFAULT_READER),
         "-t", "docx" if out else "json",
         "--wrap", p.get("wrap", "none"),
         "--resource-path", str(md.parent),
@@ -216,47 +217,33 @@ def run_pandoc(md: Path, out: Path, ref: Path, raw: dict, result: Result):
 # --------------------------------------------------------------------------- #
 # 体检
 # --------------------------------------------------------------------------- #
-def parse_md(md: Path, cfg: dict):
+def parse_md(md: Path, cfg: dict, result: Result):
     lines = md.read_text(encoding="utf-8-sig").splitlines()
-    headings, tables, captions, images = [], [], [], []
-    fence = math_start = None
+    masked = source_checks.mask_blocks(lines, result)
+    headings, captions, images = [], [], []
     caption = re.compile(cfg["table_caption_pattern"])
-    for i, line in enumerate(lines, 1):
-        if fence:
-            if re.fullmatch(r" {0,3}" + fence[0] + "{" + str(len(fence)) + r",}\s*", line):
-                fence = None
-            continue
-        match = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
-        if match:
-            fence = match[1]
-            fence_line = i
-            continue
-        text = re.sub(r"(`+).*?\1", "", line)
-        if len(re.findall(r"(?<!\\)\$\$", text)) % 2:
-            math_start = None if math_start else i
-        match = re.match(r"^(#{1,6})\s+(.*)$", line)
+    for i, line in enumerate(masked, 1):
+        text = line.replace("\0", "")
+        match = re.match(r"^(#{1,6})\s+(.*)$", text)
         if match:
             headings.append((i, len(match[1]), match[2].strip()))
-        if (line.lstrip().startswith("|") and i < len(lines)
-                and re.fullmatch(r"\s*\|(?:\s*:?-+:?\s*\|)+\s*", lines[i])):
-            tables.append(i)
-        t = re.sub(r"^\[(.+)\]\{#[^}]+\}$", r"\1", line.strip())
+        t = re.sub(r"^\[(.+)\]\{#[^}]+\}$", r"\1", text.strip())
         if (caption.match(t) and len(t) <= 60 and "。" not in t
                 and not re.match(r"^表\s*(?:(?:[A-Za-z]|\d+)[.-])?\d+\s*[与和是]", t)):
             captions.append((i, t))
-        for match in re.finditer(r'(?<!\\)!\[[^\]]*\]\((<[^>]+>|(?:[^()]|\([^()]*\))+)\)', text):
-            path = re.sub(r"""\s+(?:"[^"]*"|'[^']*')$""", "", match[1].strip()).strip("<>")
+        for match in source_checks.IMAGE.finditer(text):
+            path = re.sub(r"""\s+(?:"[^"]*"|'[^']*')$""", "", match[2].strip()).strip("<>")
             if not re.match(r"(?:https?://|data:)", path, re.I):
                 images.append((i, unquote(path)))
-    return dict(lines=lines, headings=headings, table_starts=tables, captions=captions,
-                images=images, fence=fence_line if fence else None, math=math_start)
+    return dict(lines=lines, masked=masked, headings=headings, captions=captions, images=images)
 
 
 def check_source(md: Path, prof: dict, result: Result):
     result.layout.setdefault("caption_numbering", prof["cfg"].get("numbering", {}).get("captions", "continuous"))
-    info = parse_md(md, prof["cfg"])
+    info = parse_md(md, prof["cfg"], result)
     lines = info["lines"]
-    source_checks.inspect_source(info, prof["cfg"], result)
+    reader = prof["raw"].get("pandoc", {}).get("from", DEFAULT_READER)
+    source_checks.inspect_source(info, prof["cfg"], result, reader)
     source_checks.suggest_citations(md, result)
     if result.layout.get("suggest_profiles"):
         candidates = profiles.suggestions(md, result.layout["suggest_profiles"])
@@ -291,21 +278,6 @@ def check_source(md: Path, prof: dict, result: Result):
         if require and not above:
             result.issue("W101", "表格上方 3 行内没有表题，需要编号时请补写。", line=t)
 
-    # 表格列数一致性
-    for t in ts:
-        head = lines[t - 1]
-        n = len(re.split(r"(?<!\\)\|", head.strip().strip("|")))
-        j = t + 1
-        while j < len(lines) and lines[j].lstrip().startswith("|"):
-            c = len(re.split(r"(?<!\\)\|", lines[j].strip().strip("|")))
-            if c != n:
-                result.issue("E101", f"表格列数 {c} ≠ 表头 {n}，请核对分隔符。", line=j+1)
-            j += 1
-
-    if info["fence"]:
-        result.issue("E101", "代码围栏未闭合，请补齐结束围栏。", line=info["fence"])
-    if info["math"]:
-        result.issue("W101", "请检查独立公式的 $$ 是否成对。", line=info["math"])
     words = len(re.findall(r"[\u4e00-\u9fff]", "".join(lines)))
     result.source = dict(path=str(md), characters=words, headings=len(info["headings"]),
                          tables=len(ts), images=len(info["images"]), captions=len(caps))
@@ -615,7 +587,7 @@ def page_numbers(value):
 
 def main():
     ap = argparse.ArgumentParser(prog="mdreport", description="Markdown → Word 报告导出")
-    ap.add_argument("--version", action="version", version="%(prog)s 2.5.1")
+    ap.add_argument("--version", action="version", version="%(prog)s 2.6.0")
     ap.add_argument("command", choices=["build", "check", "pdf", "styles", "doctor", "profiles", "import-template"])
     ap.add_argument("target", nargs="?", help="build/check 传 md；pdf 传 docx；styles 可传模板")
     ap.add_argument("-o", "--output", help="输出 docx 路径")
@@ -635,7 +607,9 @@ def main():
     ap.add_argument("--caption-numbering", choices=("continuous", "chapter"),
                     help="图表题注按全文或按编号的标题一分别计数")
     ap.add_argument("--check-placeholders", action="store_true", help="统计待填项及附图占位")
-    ap.add_argument("--preflight", action="store_true", help="交付前同时检查题注和占位")
+    ap.add_argument("--check-escaping", action="store_true", help="检查 Markdown 公式分隔符与管线表列数")
+    ap.add_argument("--check-language", action="store_true", help="提示中文正文中的交互残留和相邻重复句")
+    ap.add_argument("--preflight", action="store_true", help="交付前同时检查题注、占位和转义，不含语言提示")
     ap.add_argument("--bibliography", type=Path, action="append", default=[],
                     help="相对 Markdown 的本地文献库，可重复传入")
     ap.add_argument("--csl", type=Path, help="相对 Markdown 的本地 CSL 样式")
@@ -654,9 +628,11 @@ def main():
     output.add_argument("--json", action="store_true", help="标准输出只返回一个 JSON 对象")
     a = ap.parse_args()
     options = dict(check_captions=a.check_captions or a.preflight,
-                   check_placeholders=a.check_placeholders or a.preflight)
-    if a.command not in ("build", "check") and any(options.values()):
-        ap.error("--preflight 及题注、占位检查仅用于 build 或 check")
+                   check_placeholders=a.check_placeholders or a.preflight,
+                   check_escaping=a.check_escaping or a.preflight, check_language=a.check_language)
+    if any(options.values()) and (a.command not in ("build", "check")
+                                  or (a.target and Path(a.target).suffix.lower() == ".docx")):
+        ap.error("--preflight、--check-escaping、--check-language 及题注、占位检查仅用于 Markdown 的 build 或 check")
     if a.caption_numbering:
         if a.command not in ("build", "check"):
             ap.error("--caption-numbering 仅用于 build 或 check")

@@ -11,20 +11,23 @@ SRC = ROOT / "src"
 
 def package():
     target = ROOT / "dist/mdreport"
-    files = {}
+    files = {Path("LICENSE"): ROOT / "LICENSE"}
     source = ROOT / "skill"
-    for item in [source / "SKILL.md", source / "agents/openai.yaml", *source.glob("references/*.md")]:
+    for item in [source / "SKILL.md", source / "agents/openai.yaml",
+                 source / "licenses/Humanizer-zh.txt", *source.glob("references/*.md")]:
         files[item.relative_to(source)] = item
     for script in ("mdreport.py", "docxpost.py", "build_reference.py", "reporting.py",
                    "rendering.py", "page_review.py", "pagination.py", "profiles.py",
                    "publishing.py", "references.lua", "heading_numbers.py",
-                   "source_checks.py", "word_fields.py", "page_cache.py", "word_lists.py", "numeric.csl"):
+                   "source_checks.py", "markdown_checks.py", "word_fields.py", "page_cache.py", "word_lists.py", "numeric.csl"):
         files[Path("scripts") / script] = SRC / script
     files[Path("assets/profiles/academic.yaml")] = SRC / "profiles/academic.yaml"
     files[Path("assets/templates/academic.docx")] = SRC / "templates/academic.docx"
     for name, src in files.items():
         (target / name).parent.mkdir(parents=True, exist_ok=True)
         copyfile(src, target / name)
+    # Older builds put the license among the agent's reference guides.
+    (target / "references/humanizer-license.md").unlink(missing_ok=True)
 
     profile = yaml.safe_load((SRC / "profile.yaml").read_text(encoding="utf-8"))
     template = SRC / profile["reference"]["file"]
