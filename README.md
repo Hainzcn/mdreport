@@ -58,7 +58,7 @@ python -m pip install pymupdf              # 需要预览时安装
 python src/mdreport.py doctor
 ```
 
-`doctor` 只读检查 Python、PyYAML、Pandoc、配置和模板，分别列出 LibreOffice、PyMuPDF、Windows Word 注册和 pywin32。Word 探测不启动应用，实际可用性以构建时的 `page_cache` 为准。只有必需项失败才返回 1。
+`doctor` 只读检查 Python、PyYAML、Pandoc、配置和模板，分别列出 LibreOffice、PyMuPDF、Windows Word 注册和 pywin32。Word 探测不启动应用，实际可用性以构建时的 `page_cache` 为准。只有必需项失败才返回 1。通过后可复制推荐命令并替换报告路径。`doctor --json` 提供 `recommended_argv` 和 `repair_argv`，前者是构建参数数组，后者列出可直接执行的依赖修复命令数组。
 
 ## 快速开始
 
@@ -411,7 +411,7 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.6.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.6.1。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
 
 ## 许可证
 

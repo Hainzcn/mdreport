@@ -4,6 +4,15 @@
 
 默认 `default` 保留紧凑正文，11 磅、单倍行距。`academic` 使用 12 磅宋体正文、1.5 倍行距、四边各 2.54 cm 的页边距，代码为 10 磅、关闭语法高亮。两者均为随包示例，不代表特定单位的要求。
 
+| 项目 | default | academic |
+|---|---|---|
+| 正文 | 宋体 11 磅、单倍 | 宋体 12 磅、1.5 倍 |
+| 上、下、左、右边距（cm） | 2.4、2.4、2.6、2.4 | 均为 2.54 |
+| 代码 | 9 磅、高亮 | 10 磅、无高亮 |
+| 表格 | 三线表、按文本和公式分配版心宽度 | 同 default |
+
+在同一台 Windows 电脑上用宋体、黑体及 Times New Roman 构建仓库的 `tests/fixtures/numbering.md`，Word 16.0 和 LibreOffice 26.8.3.1 下两种模板均为 3 页。该例含两次强制分节，正文疏密不同，页数没有固定换算比例。
+
 ~~~powershell
 python "./scripts/mdreport.py" profiles --project "D:/项目"
 python "./scripts/mdreport.py" build "D:/项目/报告.md" --profile default

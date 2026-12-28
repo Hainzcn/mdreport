@@ -121,6 +121,42 @@ class Writing(unittest.TestCase):
         self.assertIn(r"C:\data\run_01.csv", text)
         self.assertIn("A|B", text)
 
+    def test_reference_and_math_guides(self):
+        def example(name, index):
+            guide = (ROOT / ("skill/references/" + name + ".md")).read_text(encoding="utf8")
+            self.md.write_text(guide.split("~~~markdown\n")[index].split("~~~")[0], encoding="utf8")
+            return document(self.inspect(*FLAGS, command="build")["docx"])
+
+        math = example("escaping", 2)
+        for kind in ("rad", "sSub", "sSubSup", "f", "eqArr", "nary"):
+            self.assertIsNotNone(math.find(".//{*}" + kind), kind)
+        content = "".join(t.text or "" for t in math.findall(".//{*}oMath//{*}t"))
+        for token in ("α", "β", "in", "Ω"):
+            self.assertIn(token, content)
+        shutil.copy(next(FIXTURES.rglob("*.png")), self.md.parent / "curve.png")
+        doc = example("syntax", 1)
+        for number in ("1", "1-1"):
+            if number == "1-1":
+                doc = document(self.inspect("--caption-numbering", "chapter", command="build")["docx"])
+            body = "".join(t.text or "" for t in doc.iter(W+"t"))
+            self.assertIn(f"如图 {number} 所示，测量值见表 {number}。用式({number})计算。", body)
+            self.assertIn(f"根据增益公式({number})可得增益为 2。参见原始数据。", body)
+            fields = [i.text.split()[1] for i in doc.iter(W+"instrText") if i.text.strip().startswith("REF ")]
+            marks, active = {}, {}
+            for node in doc.iter():
+                if node.tag == W+"bookmarkStart":
+                    name = node.get(W+"name")
+                    if name in fields:
+                        marks[name] = ""
+                        active[node.get(W+"id")] = name
+                elif node.tag == W+"bookmarkEnd":
+                    active.pop(node.get(W+"id"), None)
+                elif node.tag == W+"t":
+                    for name in active.values():
+                        marks[name] += node.text or ""
+            self.assertEqual([marks[k] for k in fields],
+                             [f"图 {number}", f"表 {number}", f"({number})", f"({number})"])
+
     def test_declines_inapplicable_flags(self):
         for flag in FLAGS:
             for args in (("doctor",), ("styles",), ("profiles",), ("pdf", "x.docx"),

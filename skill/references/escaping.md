@@ -36,3 +36,21 @@
 ## 检查解析结果
 
 用 `--check-escaping` 或 `--preflight` 定位疑似转义问题。遇到歧义时，用 `pandoc -f "<项目的 reader>" -t native 报告.md` 查看解析结果。上例应有两列表格，`A|B` 在同一格内。检查范围见[故障排查](troubleshooting.md)。
+
+## 公式速查
+
+以下写法用 Pandoc 3.12.1 和默认 reader 验证过 Word 数学对象。只验证这里的构造，不保证任意宏包、嵌套环境或自定义命令都能转换。长式优先分步写，多行对齐可用独立公式中的 `aligned`。
+
+~~~markdown
+# 公式示例
+
+分式与上下标 $\frac{U_1^2}{R}$，单位 $4.5\,\mathrm{k}\Omega$，
+根式与希腊字母 $\sqrt{\alpha+\beta}$，文字 $x_{\text{in}}$。
+
+$$
+\begin{aligned}
+S_n &= \sum_{k=1}^{n} k \\
+    &= \frac{n(n+1)}{2}
+\end{aligned}
+$$
+~~~

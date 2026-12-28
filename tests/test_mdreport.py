@@ -132,10 +132,21 @@ class SkillTest(unittest.TestCase):
         self.assertFalse(broken["ready"]["docx"])
         self.assertFalse(any(x["ok"] for x in broken["checks"] if x["name"] == "template"))
 
+    def test_doctor_command(self):
+        args = json.loads(self.cli("doctor", "--profile", "academic", "--json"))["recommended_argv"]
+        self.assertEqual(args[:4], [sys.executable, str(self.entry), "build", "报告.md"])
+        self.assertEqual(Path(args[5]), self.skill/"assets/profiles/academic.yaml")
+        if os.name == "nt":
+            self.assertIn("& 'a''b' 'c d'", mdreport.shell_command(["a'b", "c d"]))
+        with patch.object(mdreport, "find_soffice", return_value=None), redirect_stdout(io.StringIO()) as out:
+            mdreport.cmd_doctor(self.profile, True)
+        self.assertEqual(json.loads(out.getvalue())["recommended_argv"][2:], ["build", "报告.md"])
+
     def test_doctor_without_python_packages(self):
         proc = subprocess.run([sys.executable, "-S", self.entry, "doctor", "--json"],
                               capture_output=True, encoding="utf8", cwd=self.project)
         self.assertEqual(proc.returncode, 1)
+        self.assertEqual(json.loads(proc.stdout)["repair_argv"][0][:4], [sys.executable, "-m", "pip", "install"])
         checks = {c["name"]: c for c in json.loads(proc.stdout)["checks"]}
         self.assertTrue(checks["PyYAML"]["required"])
         self.assertFalse(checks["PyYAML"]["ok"])

@@ -58,6 +58,15 @@ $$
 
 ## 常用写法
 
+题注写作“图 1　测量曲线”“表 1　实验数据”时，引用自带标签，编号后的空格由正文提供。连续编号保留“表1”或“表 1”的原有间隔。
+
+| Markdown | 正文显示 |
+|---|---|
+| `如[](#fig-a) 所示` | 如图 1 所示 |
+| `见[](#tbl-a)。` | 见表 1。 |
+| `式[](#eq-a)` | 式(1) |
+| `[增益公式](#eq-a)` | 增益公式(1) |
+
 - **标题**默认显示“一、”“1.1”“1.1.1”。摘要、附录、参考文献等默认免编号。标题末尾加 `{.unnumbered}` 或 `{-}` 免编号，加 `{.numbered}` 强制编号。
 - **公式**用 `$x$` 写行内公式，用 `$$` 包围独立公式。需编号时单独成段写 `[$v=s/t$]{#eq-speed}`，用 `式[](#eq-speed)` 引用，导出后 Ctrl 单击编号可跳转。
 - **图片**独占一段，路径相对 Markdown 文件。如 `![图 1　速度曲线](<图片/速度 曲线.png>){#fig-speed width=11cm}`，正文用 `[](#fig-speed)` 引用。图表默认连续编号，按章编号加 `--caption-numbering chapter`。
@@ -68,7 +77,7 @@ $$
 
 默认模板 `default` 使用 11 磅正文、单倍行距和三线表。指定模板用 `--profile 模板名` 或 YAML 路径。用户或样板要求小四、1.5 倍行距时可选 `academic`。仅调整图宽时继承 `default`。导入 DOCX 样板、修改样式见[模板维护](references/templates.md)。
 
-构建自带源文件和 DOCX 结构检查，直接使用随包模板。初次排查环境或缺少依赖时运行 `python "./scripts/mdreport.py" doctor`。DOCX 需要 Python、PyYAML 和 Pandoc，Windows 导出 PDF 优先使用桌面版 Microsoft Word 和 pywin32，LibreOffice 为可选后备引擎。其他平台使用 LibreOffice。页面预览另需 PyMuPDF。
+构建自带源文件和 DOCX 结构检查，直接使用随包模板。初次排查环境或缺少依赖时运行 `python "./scripts/mdreport.py" doctor`。可复制推荐命令并替换报告路径。DOCX 需要 Python、PyYAML 和 Pandoc，Windows 导出 PDF 优先使用桌面版 Microsoft Word 和 pywin32，LibreOffice 为可选后备引擎。其他平台使用 LibreOffice。页面预览另需 PyMuPDF。
 
 `build` 和 `pdf` 默认使用 `--renderer auto`。用 `--renderer word` 或 `--renderer libreoffice` 固定引擎，失败时不切换。构建时复用更新目录和页码的 Word 实例导出 PDF，预览读取同一份 PDF。仅用 `--review` 时自动清理临时 PDF。已有文档可用 `python "./scripts/mdreport.py" pdf "报告.docx" --renderer word` 导出。
 

@@ -504,7 +504,14 @@ def cmd_styles(ref: Path):
     return 0
 
 
-def cmd_doctor(profile_path, as_json=False):
+def shell_command(args):
+    if os.name == "nt":
+        return "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in args)
+    import shlex
+    return shlex.join(args)
+
+
+def cmd_doctor(profile_path, as_json=False, explicit=False):
     """Check installation without generating a reference or rendering a report."""
     checks = []
 
@@ -527,7 +534,7 @@ def cmd_doctor(profile_path, as_json=False):
     version = getattr(yaml, "__version__", None)
     yaml_ok = bool(version and version.split(".")[0].isdigit() and int(version.split(".")[0]) >= 6)
     record("PyYAML", True, yaml_ok, yaml.__file__ if yaml_ok else "python -m pip install -U PyYAML", version)
-    binary("Pandoc", shutil.which("pandoc"), True, "请安装 Pandoc 并加入 PATH。")
+    binary("Pandoc", shutil.which("pandoc"), True, "请安装 Pandoc 并加入 PATH，用 pandoc --version 核对。")
     try:
         prof = load_profile(profile_path)
     except (BuildError, *FILE_ERRORS) as exc:
@@ -563,15 +570,31 @@ def cmd_doctor(profile_path, as_json=False):
     office = word or office
     ready = dict(docx=ok, pdf=ok and office, review=ok and office and mupdf, word_page_cache=ok and word)
     code = 0 if ok else 1
+    invocation = []
+    repairs = []
+    if ready["docx"]:
+        invocation = [sys.executable, str(Path(__file__).resolve()), "build", "报告.md"]
+        if explicit:
+            invocation.extend(["--profile", str(profile_path.resolve())])
+        if ready["pdf"]:
+            invocation.append("--pdf")
+        if ready["review"]:
+            invocation.append("--review")
+    elif not yaml_ok:
+        repairs.append([sys.executable, "-m", "pip", "install", "-U", "PyYAML"])
     if as_json:
         print(json.dumps(dict(command="doctor", status="ok" if ok else "error", exit_code=code,
-                              ready=ready, checks=checks), ensure_ascii=False))
+                              ready=ready, checks=checks, recommended_argv=invocation, repair_argv=repairs), ensure_ascii=False))
     else:
         for item in checks:
             level = "必需" if item["required"] else "可选"
             status = "OK" if item["ok"] else "FAIL"
             print(f"[{level} {status}] {item['name']} {item['version'] or ''}  {item['detail']}")
         print(" | ".join(f"{name}: {'可用' if value else '不可用'}" for name, value in ready.items()))
+        if invocation:
+            print("替换报告路径后运行 " + shell_command(invocation))
+        for repair in repairs:
+            print("修复依赖 " + shell_command(repair))
     return code
 
 
@@ -587,7 +610,7 @@ def page_numbers(value):
 
 def main():
     ap = argparse.ArgumentParser(prog="mdreport", description="Markdown → Word 报告导出")
-    ap.add_argument("--version", action="version", version="%(prog)s 2.6.0")
+    ap.add_argument("--version", action="version", version="%(prog)s 2.6.1")
     ap.add_argument("command", choices=["build", "check", "pdf", "styles", "doctor", "profiles", "import-template"])
     ap.add_argument("target", nargs="?", help="build/check 传 md；pdf 传 docx；styles 可传模板")
     ap.add_argument("-o", "--output", help="输出 docx 路径")
@@ -663,6 +686,7 @@ def main():
         ap.error("--bibliography 和 --csl 仅用于 build 或 check")
     if a.command != "import-template" and (a.name or a.mapping or a.confirm):
         ap.error("--name、--map 和 --confirm 仅用于 import-template")
+    explicit_profile = a.profile is not DEFAULT_PROFILE
     project = a.project or (Path(a.target).resolve().parent if a.command in ("build", "check")
                             and a.target else Path.cwd())
     try:
@@ -691,7 +715,7 @@ def main():
     if a.command == "doctor":
         if a.target:
             ap.error("检查指定配置请使用 doctor --profile 配置.yaml")
-        return cmd_doctor(a.profile, a.json)
+        return cmd_doctor(a.profile, a.json, explicit_profile)
     mode = "json" if a.json else "agent" if a.agent else "text"
     if not a.target:
         ap.error(f"{a.command} 请给出输入文件路径")
