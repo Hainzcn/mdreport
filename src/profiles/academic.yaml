@@ -6,3 +6,8 @@ code:
   highlight: false
   background: "F7F7F7"
   size_pt: 10
+
+pagination:
+  toc_own_page: true
+  own_page_titles: [摘要, Abstract]
+  page_before_titles: [参考文献, References, 附录, Appendix, 致谢, Acknowledgments, Acknowledgements]

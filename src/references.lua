@@ -8,10 +8,29 @@ function Pandoc(doc)
   local function boundary(block)
     return block.t == "Div" and block.classes:includes("mdreport-section")
   end
-  for i, block in ipairs(doc.blocks) do
-    if boundary(block) and (i == 1 or i == #doc.blocks or boundary(doc.blocks[i-1])) then
-      error("MDREPORT_E107 分节标记两侧都需要正文，请移除首尾或连续的空节。")
+  -- Only top-level TeX blocks count. Never rewrite text inside math or code.
+  local function page_command(block)
+    if block.t ~= "RawBlock" or block.format ~= "tex" then return false end
+    local seen = false
+    for command in block.text:gmatch("%S+") do
+      if command ~= "\\newpage" and command ~= "\\pagebreak" then return false end
+      seen = true
     end
+    return seen
+  end
+  local previous
+  for i, block in ipairs(doc.blocks) do
+    if page_command(block) then
+      doc.blocks[i] = pandoc.RawBlock("openxml", "<!--mdreport:newpage-->")
+    else
+      if boundary(block) and (not previous or boundary(previous)) then
+        error("MDREPORT_E107 分节标记两侧都需要正文，请移除首尾或连续的空节。")
+      end
+      previous = block
+    end
+  end
+  if previous and boundary(previous) then
+    error("MDREPORT_E107 分节标记后需要正文。")
   end
   local function register(el)
     local id = el.identifier
@@ -100,6 +119,16 @@ function Pandoc(doc)
     el = el:walk({RawInline=function(raw)
       if raw.format == "html" and raw.text:lower():match("^<br%s*/?>$") then return pandoc.LineBreak() end
     end})
+    local before = el.classes:includes("page-before") or el.classes:includes("own-page")
+    local after = el.classes:includes("page-after") or el.classes:includes("own-page")
+    local skip = el.classes:includes("no-page-break")
+    if skip and (before or after) then
+      error("MDREPORT_E113 .no-page-break 与其他分页属性冲突。" .. pandoc.utils.stringify(el.content))
+    end
+    if before or after or skip then
+      local mode = skip and "skip" or (before and after and "own") or (before and "before") or "after"
+      el.content:insert(1, pandoc.RawInline("openxml", "<!--mdreport:page:" .. mode .. "-->"))
+    end
     local value = el.attributes.numbered
     local yes = el.classes:includes("numbered") or value == "true"
     local no = el.classes:includes("unnumbered") or value == "false"

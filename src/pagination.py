@@ -68,6 +68,35 @@ def _front_matter(n, lines, pictures, layout, options):
         return "toc"
 
 
+def _semantic_pages(rows, layout):
+    """Match unique rendered heading starts. Only the closing page of an
+    independent chapter is exempt, so large gaps inside it remain visible."""
+    locations = defaultdict(list)
+    for n, row in enumerate(rows, 1):
+        if row["heading"]:
+            locations[row["heading"]].append(n)
+    repeated = Counter(_key(title) for title in layout.get("headings", ()))
+
+    def locate(label):
+        key = _key(label)
+        hits = locations.get(key, ())
+        if len(hits) == 1 and repeated[key] <= 1:
+            return hits[0]
+
+    for title, following in layout.get("independent_headings", ()):
+        first = locate(title)
+        end = locate(following) if following else len(rows)+1
+        if first and end and first < end:
+            rows[end-2]["skip"] = "independent"
+    reasons = {}
+    for item in layout.get("page_breaks", ()):
+        target = locate(item["heading"])
+        if target and target > 1:
+            manual = any(reason in ("manual", "own", "before", "after") for reason in item["reasons"])
+            reasons[target-1] = item["merged_with"] or ("explicit_break" if manual else "template_break")
+    return reasons
+
+
 def _break_pages(rows, layout):
     """Map intentional breaks to preceding pages. Do not guess across repeated labels."""
     pairs = list(enumerate(zip(rows, rows[1:]), 1))
@@ -77,13 +106,16 @@ def _break_pages(rows, layout):
         before = {n for n, (a, _) in pairs if len(tail) >= 4 and a["end"].endswith(tail)}
         after = {n for n, (_, b) in pairs if len(head) >= 4 and b["start"].startswith(head)}
         matches = before & after if before and after else before | after
+        if not matches and tail and head:
+            matches = {n for n, (a, b) in pairs if a["end"].endswith(tail) and b["start"].startswith(head)}
         if len(matches) == 1:
             reasons.setdefault(matches.pop(), "explicit_break")
     return reasons
 
 
 def _spacing_issues(rows, layout, options):
-    breaks = _break_pages(rows, layout) if options["downgrade_explicit_breaks"] else {}
+    semantic = _semantic_pages(rows, layout)
+    breaks = {**_break_pages(rows, layout), **semantic} if options["downgrade_explicit_breaks"] else {}
     for n, row in enumerate(rows, 1):
         ratio = row["bottom_blank_ratio"]
         if ratio is None:
@@ -562,11 +594,14 @@ def inspect_pages(doc, layout):
         issues.extend(_orphans(page, lines, objects))
         text = _key("".join(value for _, value in lines))
         first = "unknown"
+        heading = _match(lines, headings)
+        if layout.get("toc") and lines and _key(lines[0][1]) == "目录":
+            heading = "目录"
         if pictures and (not lines or min(b.y0 for b in pictures) <= lines[0][0].y0 + 3):
             first = "figure"
         elif _match(lines, tables):
             first = "table"
-        elif _match(lines, headings):
+        elif heading:
             first = "heading"
         # Word list counters are present in the PDF but absent in DOCX text.
         start = text
@@ -575,6 +610,7 @@ def inspect_pages(doc, layout):
         rows.append(dict(bottom_blank_ratio=_blank_ratio(page, body, pictures),
                          skip=_front_matter(n, lines, pictures, layout, space),
                          landscape=page.rect.width > page.rect.height, first=first,
+                         heading=_key(heading) if first == "heading" else "",
                          start=start[:24], end=text[-24:],
                          references=n == len(doc) and _reference_continuation(
                              previous_lines, lines, layout.get("bibliography_text"))))
@@ -611,6 +647,7 @@ def inspect_pages(doc, layout):
         previous_images, previous_lines = pictures, lines
     layout["bottom_blank_ratios"] = [r["bottom_blank_ratio"] for r in rows]
     issues.extend(_spacing_issues(rows, layout, space))
+    layout["whitespace_exemptions"] = {str(n): r["skip"] for n, r in enumerate(rows, 1) if r["skip"]}
     issues.extend(_formula_pages(layout, formula_pages))
     issues.extend(_table_evidence(layout, table_pages))
     visible = []

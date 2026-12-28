@@ -52,6 +52,14 @@ class Publishing(unittest.TestCase):
             self.text = "".join(t.text or "" for t in self.doc.iter(W + "t"))
         return data
 
+    def test_packaged_pagination(self):
+        data = self.run_cli("page-breaks.md", "--profile", "academic", "--page-cache", "off",
+                            "--bibliography", "sources.bib", "--toc")
+        self.assertEqual(data["features"]["sections"], 1)
+        headings = ["".join(t.text or "" for t in p.iter(W+"t")) for p in self.doc.iter(W+"p")
+                    if p.find("./"+W+"pPr/"+W+"pageBreakBefore") is not None]
+        self.assertEqual(headings, ["目录","摘要","测量方法","测量结果","附录 A　记录","参考文献"])
+
     def test_toc(self):
         data = self.run_cli("toc.md", "--toc-depth", "2", "--page-cache", "off")
         self.assertEqual(data["page_cache"]["status"], "uncached")
@@ -176,11 +184,12 @@ class Publishing(unittest.TestCase):
         self.assertEqual(data["page_cache"]["toc"], "compatibility")
         self.assertEqual(data["review"]["flagged_pages"], [])
         with pymupdf.open(data["pdf"]) as doc:
-            self.assertEqual([p.rect.width > p.rect.height for p in doc], [False, True, False])
-            self.assertIn("目录", doc[0].get_text())
-            self.assertIn("数据记录", doc[1].get_text())
-            self.assertIn("Fictional Press", doc[2].get_text())
-            self.assertIn("=", doc[0].get_text())
-            self.assertNotIn("=", doc[1].get_text())
-            self.assertIn(1, [link.get("page") for link in doc[0].get_links()])
-            self.assertIn(2, [link.get("page") for link in doc[0].get_links()])
+            self.assertEqual([p.rect.width > p.rect.height for p in doc], [False]*3 + [True, False, False])
+            self.assertIn("匀速运动与分段运动对照", doc[0].get_text())
+            self.assertIn("目录", doc[1].get_text())
+            self.assertIn("数据记录", doc[3].get_text())
+            self.assertIn("结果与讨论", doc[4].get_text())
+            self.assertIn("Fictional Press", doc[5].get_text())
+            self.assertIn("=", doc[2].get_text())
+            self.assertNotIn("=", doc[3].get_text())
+            self.assertTrue({2, 3, 4, 5} <= {link.get("page") for link in doc[1].get_links()})

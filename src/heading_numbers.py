@@ -86,6 +86,16 @@ def heading_spacing(parts, sid):
     parts["word/styles.xml"] = re.sub(pattern, change, xml, count=1, flags=re.S).encode("utf-8")
 
 
+def matches_title(title, names):
+    if "".join(title.split()).casefold() in names:
+        return True
+    # A designation or description belongs to the appendix title itself.
+    if "附录" in names and re.match(
+            r"^附录[A-Z\d一二三四五六七八九十]*(?:[\s:：（(]|$)", title):
+        return True
+    return "appendix" in names and bool(re.match(r"^Appendix(?:[\s:：（(]|$)", title, re.I))
+
+
 class HeadingNumbers:
     def __init__(self, parts, options):
         self.xml = parts.get("word/numbering.xml", b"").decode("utf-8")
@@ -96,15 +106,6 @@ class HeadingNumbers:
         self.active = [False, False, False]
         self.numbered = 0
         self.migrated = 0
-
-    def _skip(self, title):
-        if "".join(title.split()).casefold() in self.excluded:
-            return True
-        # A designation or description belongs to the appendix title itself.
-        if "附录" in self.excluded and re.match(
-                r"^附录[A-Z\d一二三四五六七八九十]*(?:[\s:：（(]|$)", title):
-            return True
-        return "appendix" in self.excluded and bool(re.match(r"^Appendix(?:[\s:：（(]|$)", title, re.I))
 
     def apply(self, p, level, title):
         """Return the paragraph and the display text used by the TOC and PDF review."""
@@ -128,7 +129,7 @@ class HeadingNumbers:
         bare = title[prefix.end():] if prefix else title
         if mode == "unnumbered" or (not self.enabled and mode != "numbered"):
             return _set_number(p, 0, i), title
-        if mode != "numbered" and level == 1 and self._skip(bare):
+        if mode != "numbered" and level == 1 and matches_title(bare, self.excluded):
             if prefix:
                 p = _remove_prefix(p, prefix[0])
                 self.migrated += 1

@@ -114,6 +114,56 @@ Word 标题一到三级共用一套原生多级列表。正文中的有序列表
 python src/mdreport.py build tests/fixtures/numbering.md --toc --pdf --agent --review -o dist/numbering.docx
 ~~~
 
+### 语义分页
+
+`default` 保持紧凑，普通标题自然续排。`academic` 从 v2.10.0 起将自动目录、中文摘要和英文摘要各自独立排版，参考文献、附录和致谢另起一页。题目和姓名行留在目录之前，因此启用独立目录时通常会有一张题目页。只需旧版学术模板的字体和行距时，用项目 YAML 继承 `academic` 并设置 `pagination: {enabled: false}`。
+
+要让下一段换页，在正文顶层独占一段写 `\newpage` 或 `\pagebreak`，前后留空行。只需分页时无需分节。普通段落和标题使用 Word 原生“段前分页”，新页不增加空行，页码连续。已在页首的段落不会再多翻一页。
+
+~~~markdown
+## 摘要 {.own-page}
+
+摘要可自然跨页。
+
+## 测量方法 {#method}
+
+这里开始正文。
+
+\newpage
+
+第二组测量记录。
+~~~
+
+| 标题属性 | 行为 |
+|---|---|
+| `.page-before` | 标题从新页开始 |
+| `.page-after` | 章节结束后换页，下级小节仍属于本章 |
+| `.own-page` | 相当于同时设置前两项，可占多页 |
+| `.no-page-break` | 取消该标题的自动分页，保留显式指令及已有分节 |
+
+属性可以和书签及编号属性合写，如 `## 前言 {#intro .unnumbered .page-before}`。章节在下一个同级或更高级标题前结束。文首、文末和重复的分页请求会合并或略过，已有分节处不重复换页。使用 `--bibliography` 时，自动生成的参考文献也算后续内容。分页示例见[样稿](tests/fixtures/page-breaks.md)。
+
+~~~powershell
+python src/mdreport.py build tests/fixtures/page-breaks.md --profile academic --toc --bibliography sources.bib --review -o dist/pages.docx
+~~~
+
+以下项目配置适合需要题目独占首页、每章另起一页的长报告。自动规则匹配 Word 标题一，标题名单忽略空格和英文大小写，附录可以带序号和说明。可用 `doctor --profile 项目.yaml --json` 检查 `pagination`。
+
+~~~yaml
+extends: default
+pagination:
+  enabled: true
+  title_page: true
+  toc_own_page: true
+  chapter_page_before: true
+  own_page_titles: [摘要, Abstract]
+  page_before_titles: [参考文献, References, 附录, Appendix, 致谢]
+~~~
+
+`title_page` 将题目与紧随的信息行放在一起。`toc_own_page` 仅在生成目录时生效。关闭 `enabled` 只停用模板自动规则。标题属性优先于本标题的模板规则，显式换页与分节始终有效。`.no-page-break` 与同一标题的其他分页属性冲突时报告 E113。
+
+有分页请求时，`build.json` 的 `trace.page_breaks` 记录原因、目标标题和是否合并到已有分节。`--review` 在能确认分页意图时将 W320 和 W301 降为信息，独立章节仅在末页豁免留白比例检查。`review.page_map` 的 `whitespace_exemption` 可为 `cover`、`toc` 或 `independent`。重复标题和复杂排版可能使识别失效。疑似空白页仍检查 W303。
+
 ### 长报告示例
 
 下面的命令用仓库内的 [模拟测量报告](tests/fixtures/publishing.md) 和 [演示文献库](tests/fixtures/sources.bib) 生成三节文档。第二节横排宽表，第三节恢复纵向。示例数据和文献均为虚构。
@@ -472,7 +522,7 @@ python src/build_reference.py 样板.docx 参考.docx
 ## 已知限制
 
 - **目录和交叉引用。** Word 与 LibreOffice 可按不同方式分页。使用 `--page-cache word` 时若 Word 无法测量页码，会明确报告 W409。文档仍含可更新的目录。交付前核对目标应用中的实际分页。
-- **样板和分节。** 导入仅采用最后一节的页面设置与简单页眉页脚，页眉页脚中的文字需自行核对。含图片或外部关系的复杂页眉页脚会跳过。新报告可使用横竖向分节，未提供独立封面、分节页码重启或逐节更换页眉。
+- **样板和分节。** 导入仅采用最后一节的页面设置与简单页眉页脚，页眉页脚中的文字需自行核对。含图片或外部关系的复杂页眉页脚会跳过。新报告可使用横竖向分节，可将题目与信息行单独排到首页，未提供专用封面模板、分节页码重启或逐节更换页眉。
 - **公式依赖 pandoc 的 OMML 转换**，字体与编号规则由模板决定。
 - **不支持单元格合并。** Markdown 表格语法不具备该能力，需要合并时应在 Word 中另行处理。
 - **列宽为启发式估算。** 基于字符宽度的近似值，内容极长或中英混排比例特殊时可能仍需人工微调。
@@ -491,7 +541,7 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.9.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.10.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
 
 ## 许可证
 

@@ -198,6 +198,8 @@ def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
     pages = report["page_map"]
     for n, ratio in enumerate(layout.get("bottom_blank_ratios", []), 1):
         pages[str(n)]["bottom_blank_ratio"] = ratio
+    for key, reason in layout.get("whitespace_exemptions", {}).items():
+        pages[key]["whitespace_exemption"] = reason
     overviews, details = [], []
     for start in range(1, count + 1, per_sheet):
         last = min(start + per_sheet - 1, count)

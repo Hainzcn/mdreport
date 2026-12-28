@@ -26,6 +26,7 @@ sys.path.insert(0, str(HERE))
 import history  # noqa: E402
 import docxpost  # noqa: E402
 import review_config  # noqa: E402
+import page_breaks  # noqa: E402
 import profiles  # noqa: E402
 import publishing  # noqa: E402
 import source_checks  # noqa: E402
@@ -110,7 +111,7 @@ def load_profile(path: Path, parents=(), *, user=None) -> dict:
             if not isinstance(raw["reference"][key], (str, Path)):
                 raise BuildError("E201", f"请在 {path} 将 reference.{key} 设为文件路径")
             raw["reference"][key] = path.resolve().parent / raw["reference"][key]
-    for key in ("styles", "checks", "table", "figure", "code", "review", "pandoc", "numbering"):
+    for key in ("styles", "checks", "table", "figure", "code", "review", "pandoc", "numbering", "pagination"):
         if key in raw and not isinstance(raw[key], dict):
             raise BuildError("E201", f"请在 {path} 将 {key} 设为键值映射")
     extra = raw.get("pandoc", {}).get("extra_args", [])
@@ -174,6 +175,7 @@ def load_profile(path: Path, parents=(), *, user=None) -> dict:
         "table_style": st.get("table", "Table"),
         "code": code,
         "numbering": numbering,
+        "pagination": page_breaks.settings(raw.get("pagination", {})),
         "shift_headings": st.get("shift_headings", True),
         "title_from_first_h1": st.get("title_from_first_h1", True),
         "table_caption_pattern": ck.get("table_caption_pattern", r"^表\s*(?:[A-Za-z][.-])?\d+"),
@@ -443,7 +445,7 @@ def build_docx(md, out, prof, result, rebuild):
                                                       layout=result.layout)
         for issue in result.layout.get("diagnostics", []):
             result.issue(**issue)
-        for key in ("figure_sizes", "formula_cells", "equations"):
+        for key in ("figure_sizes", "formula_cells", "equations", "page_breaks"):
             if key in result.layout:
                 result.trace[key] = result.layout[key]
         for row in result.layout.get("equations", []):
@@ -638,7 +640,8 @@ def cmd_doctor(profile_path, as_json=False, explicit=False):
     if as_json:
         print(json.dumps(dict(command="doctor", status="ok" if ok else "error", exit_code=code,
                               ready=ready, checks=checks, user_config=prof.get("user_config"),
-                              review_settings=prof.get("review"), recommended_argv=invocation,
+                              review_settings=prof.get("review"), pagination=prof.get("cfg", {}).get("pagination"),
+                              recommended_argv=invocation,
                               repair_argv=repairs), ensure_ascii=False))
     else:
         if prof.get("user_config"):
@@ -667,7 +670,7 @@ def page_numbers(value):
 
 def main():
     ap = argparse.ArgumentParser(prog="mdreport", description="Markdown → Word 报告导出")
-    ap.add_argument("--version", action="version", version="%(prog)s 2.9.0")
+    ap.add_argument("--version", action="version", version="%(prog)s 2.10.0")
     ap.add_argument("command", choices=["build", "clean", "check", "pdf", "styles", "doctor", "profiles", "import-template"])
     ap.add_argument("target", nargs="?", help="build/check 传 md；pdf 传 docx；styles 可传模板")
     ap.add_argument("-o", "--output", help="输出 docx 路径")

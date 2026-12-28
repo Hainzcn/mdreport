@@ -23,10 +23,11 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 if __package__:
-    from . import heading_numbers, publishing, word_fields, word_lists
+    from . import heading_numbers, page_breaks, publishing, word_fields, word_lists
     from .reporting import BuildError
 else:
     import heading_numbers
+    import page_breaks
     import publishing
     import word_fields
     import word_lists
@@ -800,6 +801,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
     first_width = body_width
     toc_depth = layout.get("toc_depth") or 0
     toc_entries, toc_after = [], -1
+    page_headings = {}
 
     def is_figure_caption(index):
         if not 0 <= index < len(blocks) or blocks[index][2] != "p":
@@ -839,7 +841,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
         if sid in ("MdreportSection_landscape", "MdreportSection_portrait"):
             if not out_blocks or out_blocks[-1][2] == "section" or idx == len(blocks) - 1:
                 raise BuildError("E107", "分节标记两侧都需要正文，请移除首尾或连续的空节。")
-            publishing.section_break(out_blocks, s, e, sect)
+            publishing.section_break(out_blocks, s, e, sect, after_toc=bool(toc_depth and idx == toc_after + 1))
             sect = publishing.orient(original, sid.split("_")[-1])
             body_width, body_height = publishing.geometry(sect, cfg, layout)
             stats["sections"] += 1
@@ -858,6 +860,9 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
 
         hm = HEAD_RE.match(name)
         if hm:
+            flag = page_breaks.FLAG.search(p)
+            mode = flag[1] if flag else None
+            p = page_breaks.FLAG.sub("", p)
             level = int(hm.group(1))
             if (level == 1 and not seen_title and title_id and cfg.get("title_from_first_h1", True)
                     and not (layout.get("citation_args") and 'w:name="_bibliography"' in p)):
@@ -869,6 +874,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
                     layout["report_title"] = para_text(p)
                 if cfg.get("title_size_pt"):
                     p = set_run_size(p, int(cfg["title_size_pt"] * 2))
+                page_headings[s] = (0, "", "", mode)
                 seen_title = True
                 toc_after = idx
                 stats["title"] += 1
@@ -878,7 +884,9 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
                 if target:
                     p = set_pstyle(p, target)
                 label = html.unescape("".join(re.findall(r'<[wm]:t(?:\s[^>]*)?>(.*?)</[wm]:t>', p)))
+                title = heading_numbers.PREFIX.sub("", label, count=1)
                 p, label = numbers.apply(p, new_level, label)
+                page_headings[s] = (new_level, title, label, mode)
                 fields.heading(p, label)
                 if chapter_captions and new_level == 1:
                     p = fields.chapter_heading(p, numbers.counts[0] if numbers.active[0] else None)
@@ -1033,15 +1041,9 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
     toc = publishing.contents(toc_entries, first_width, toc_depth, parts, book, layout) if toc_depth else ""
     layout["toc"] = toc_entries
     stats["toc_entries"] = len(toc_entries)
-    buf, pos = [toc] if toc_after == -1 else [], 0
-    for idx, (s, e, kind, xml) in enumerate(out_blocks):
-        buf.append(body[pos:s])
-        buf.append(fields.links(xml))
-        if idx == toc_after:
-            buf.append(toc)
-        pos = max(pos, e)
-    buf.append(body[pos:])
-    new_body = "".join(buf)
+    resolved = [(s, e, kind, fields.links(xml)) for s, e, kind, xml in out_blocks]
+    new_body = page_breaks.apply(resolved, body, page_headings, toc, toc_after,
+                                 cfg.get("pagination", page_breaks.DEFAULTS), layout)
     if layout.get("review_requested"):
         # Retain boundary text only. A PDF page number cannot be inferred from a
         # break count because the renderer can insert its own page breaks.

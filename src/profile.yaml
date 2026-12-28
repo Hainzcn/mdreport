@@ -21,6 +21,15 @@ styles:
   info_line_pattern: '^姓名' # 封面信息行：居中、不缩进
   info_line_size_hp: 19     # 信息行字号（半磅），21 = 10.5 pt；0 = 跟正文
 
+# 仅控制自动分页，显式指令和标题属性始终有效。
+pagination:
+  enabled: true
+  title_page: false
+  toc_own_page: false
+  chapter_page_before: false
+  own_page_titles: []
+  page_before_titles: []
+
 numbering:
   captions: continuous       # chapter 按有编号的标题一重置为 图 5-1、表 5-1
   enabled: true            # Word 标题 1～3 自动编号为 一、 / 1.1 / 1.1.1

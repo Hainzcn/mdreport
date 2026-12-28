@@ -32,8 +32,9 @@ def options(md, result, bibliography=(), csl=None, toc_depth=None):
 
 def pandoc_args(lines, result):
     # Let the AST handle code fences, escaped fragments, forward links and math.
-    # Only request Lua for local links, sections and heading numbering flags.
-    use_filter = any(re.search(r"\]\(\s*<?#|^ {0,3}\[[^]]+\]:\s*<?#|mdreport-section|"
+    # Only request Lua for local links, sections, page commands and heading flags.
+    use_filter = any(re.search(r"^ {0,3}\\(?:newpage|pagebreak)\s*$|\.(?:own-page|page-before|page-after|no-page-break)\b|"
+                               r"\]\(\s*<?#|^ {0,3}\[[^]]+\]:\s*<?#|mdreport-section|"
                                r"\{[^}]*?(?:\.(?:un)?numbered\b|\bnumbered\s*=|(?<!\S)-(?=\s|\}))|"
                                r"\{-(?=\s|\})|(?i:<br\s*/?>)", line)
                      for line in lines)
@@ -44,7 +45,7 @@ def pandoc_args(lines, result):
 
 
 def conversion_errors(stderr, code, layout):
-    error = re.search(r"MDREPORT_(E10[579]) ([^\r\n]+)", stderr)
+    error = re.search(r"MDREPORT_(E10[579]|E113) ([^\r\n]+)", stderr)
     if error:
         raise BuildError(error[1], error[2])
     if layout.get("citation_args") and (re.search(
@@ -93,12 +94,14 @@ def orient(sect, direction):
     return prefix + '<w:type w:val="nextPage" />' + tag + suffix
 
 
-def section_break(out, start, end, current):
+def section_break(out, start, end, current, *, after_toc=False):
     # Attaching the section to the last paragraph avoids a blank extra page.
     s, e, kind, prev = out[-1]
     # LibreOffice can merge an OMML-only last paragraph into the next heading
     # when that paragraph also carries the section properties.
-    if kind == "p" and "</w:pPr>" in prev and "<m:oMath" not in prev and "<w:drawing" not in prev:
+    # A TOC is inserted after the title later. Its section must end after
+    # the field, not inside the preceding title paragraph.
+    if not after_toc and kind == "p" and "</w:pPr>" in prev and "<m:oMath" not in prev and "<w:drawing" not in prev:
         prev = re.sub(r'<w:keepNext\b[^>]*/>', '<w:keepNext w:val="0" />', prev, count=1)
         out[-1] = (s, e, kind, prev.replace("</w:pPr>", current + "</w:pPr>", 1))
         xml = ""

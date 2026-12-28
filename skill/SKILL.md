@@ -79,6 +79,7 @@ $$
 - **公式**用 `$x$` 写行内公式，用 `$$` 包围独立公式。需编号时单独成段写 `[$v=s/t$]{#eq-speed}`，用 `式[](#eq-speed)` 引用，导出后 Ctrl 单击编号可跳转。
 - **图片**独占一段，路径相对 Markdown 文件。如 `![图 1　速度曲线](<图片/速度 曲线.png>){#fig-speed width=11cm}`，正文用 `[](#fig-speed)` 引用。图表默认连续编号，按章编号加 `--caption-numbering chapter`。
 - **特殊字符**按[转义规则](references/escaping.md)处理。例如表格单元格中的 `A|B` 写成 `A\|B`。代码用围栏并保留语言标识。
+- **分页**在顶层单独一段写 `\newpage`，或写 `## 摘要 {.own-page}` 独立排版。`academic` 默认将目录、摘要独立排版，参考文献和附录另起一页。
 - **目录和文献**用 `--toc` 生成 Word 原生目录，用 `--bibliography sources.bib` 指定文献库，正文写 `[@key]`。交叉引用、横向分节和更新域见[长报告](references/publishing.md)。
 
 ## 模板和环境
