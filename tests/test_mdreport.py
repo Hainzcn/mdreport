@@ -27,6 +27,10 @@ class SkillTest(unittest.TestCase):
         package_skill.package()
 
     def setUp(self):
+        # Renderer fixtures must not launch desktop Word on Windows.
+        word = patch("page_cache.word_available", return_value=False)
+        word.start()
+        self.addCleanup(word.stop)
         self.work = TemporaryDirectory(prefix="报告 测试 ")
         self.addCleanup(self.work.cleanup)
         self.project = Path(self.work.name)
@@ -76,17 +80,28 @@ class SkillTest(unittest.TestCase):
 
     def test_no_renderer(self):
         profile = mdreport.load_profile(self.skill / "assets/profiles/default.yaml")
-        with patch.object(mdreport, "find_soffice", return_value=None), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        with patch("rendering.find_soffice", return_value=None), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             self.assertEqual(mdreport.cmd_build(self.md, self.docx, profile, do_pdf=True), 2)
         self.assertTrue(zipfile.is_zipfile(self.docx))
         self.assertFalse(self.docx.with_suffix(".pdf").exists())
+
+    def test_word_without_libreoffice(self):
+        self.cli("build", self.md)
+        def export(source, pdf):
+            self.assertNotEqual(source, self.docx)
+            pdf.write_bytes(b"%PDF-1.7")
+            return dict(version="16.0", path="Office")
+        with patch("page_cache.word_available", return_value=True), patch("page_cache.run_word", side_effect=export) as run, patch("rendering.find_soffice", side_effect=AssertionError), redirect_stdout(io.StringIO()):
+            self.assertEqual(mdreport.cmd_pdf(self.docx), 0)
+            run.assert_called_once()
+        self.assertEqual(self.docx.with_suffix(".pdf").read_bytes(), b"%PDF-1.7")
 
     def test_stale_pdf(self):
         pdf = self.md.with_suffix(".pdf")
         pdf.write_bytes(b"stale")
         self.cli("build", self.md)
         with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()), \
-                patch.object(mdreport, "find_soffice", return_value=sys.executable), \
+                patch("rendering.find_soffice", return_value=sys.executable), \
                 patch.object(mdreport.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"", b"")):
             self.assertEqual(mdreport.cmd_pdf(self.docx), 2)
         self.assertEqual(pdf.read_bytes(), b"stale")
@@ -162,7 +177,7 @@ class SkillTest(unittest.TestCase):
         return json.loads(stream.getvalue())
 
     def test_optional_review_without_renderer(self):
-        with patch.object(mdreport, "find_soffice", return_value=None):
+        with patch("rendering.find_soffice", return_value=None):
             preview = self.build_json()
             partial = self.build_json(status=2, do_pdf=True)
         self.assertEqual(preview["status"], "ok")
@@ -175,7 +190,7 @@ class SkillTest(unittest.TestCase):
 
     def test_no_pymupdf(self):
         with patch.dict(sys.modules, {"page_review": None}), \
-                patch.object(mdreport, "find_soffice", return_value="soffice"), \
+                patch("rendering.find_soffice", return_value="soffice"), \
                 patch("rendering._convert") as convert:
             data = self.build_json()
             convert.assert_not_called()
@@ -217,7 +232,7 @@ class SkillTest(unittest.TestCase):
     def test_profile_sets_six_pages_per_sheet(self):
         self.profile = self.md.parent / "紧凑.yaml"
         self.profile.write_text("extends: default\nreview:\n  pages_per_sheet: 6\n", encoding="utf8")
-        with patch.object(mdreport, "find_soffice", return_value="soffice"), \
+        with patch("rendering.find_soffice", return_value="soffice"), \
                 patch("rendering.tool_version", return_value="26.8"), \
                 patch("rendering._convert", side_effect=self.sample_pdf):
             data = self.build_json()
@@ -244,7 +259,7 @@ class SkillTest(unittest.TestCase):
     def test_preview_isolation_and_page_ranges(self):
         existing = self.docx.with_suffix(".pdf")
         existing.write_bytes(b"previous delivery")
-        with patch.object(mdreport, "find_soffice", return_value="soffice"), \
+        with patch("rendering.find_soffice", return_value="soffice"), \
                 patch("rendering.tool_version", return_value="26.8"), \
                 patch("rendering._convert", side_effect=self.sample_pdf) as convert:
             data = self.build_json(pages={2, 99})
@@ -262,7 +277,7 @@ class SkillTest(unittest.TestCase):
             self.assertGreater(pymupdf.Pixmap(image["path"]).width, 1000)
             self.assertEqual(Path(image["path"]).parent, Path(data["log"]).parent)
         self.assertEqual(list(self.md.parent.rglob("*.pdf")), [existing])
-        with patch.object(mdreport, "find_soffice", return_value=None):
+        with patch("rendering.find_soffice", return_value=None):
             retry = self.build_json()
         self.assertNotEqual(data["log"], retry["log"])
         self.assertFalse(retry["review"]["overviews"])
@@ -270,7 +285,7 @@ class SkillTest(unittest.TestCase):
 
     @unittest.skipUnless(pymupdf, "PyMuPDF needed for PNG tests")
     def test_preview_failure_preserves_pdf(self):
-        with patch.object(mdreport, "find_soffice", return_value="soffice"), \
+        with patch("rendering.find_soffice", return_value="soffice"), \
                 patch("rendering.tool_version", return_value="26.8"), \
                 patch("rendering._convert", side_effect=self.sample_pdf), \
                 patch("page_review.make_previews", side_effect=OSError("no space")):
@@ -290,7 +305,7 @@ class SkillTest(unittest.TestCase):
                 doc.save(str(path))
             return path
 
-        with patch.object(mdreport, "find_soffice", return_value="soffice"), \
+        with patch("rendering.find_soffice", return_value="soffice"), \
                 patch("rendering.tool_version", return_value="26.8"), \
                 patch("rendering._convert", side_effect=short_pdf) as convert:
             data = self.build_json(do_pdf=True)

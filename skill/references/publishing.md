@@ -12,7 +12,7 @@
 - `pending` 表示域尚未填充，包括指定 `off` 或 Word 不可用的情况。W409 时在 Word 中按 Ctrl+A、F9，选择更新整个目录并保存。此时请从 Markdown 用 `build --toc --pdf` 输出 PDF，不要单独转换空域 DOCX。
 - `compatibility` 仅在显式选用 `--page-cache libreoffice` 时出现。脚本生成兼容目录项，页码由 LibreOffice 测量。未获用户要求时不要切换到此模式。
 
-预览和交付 PDF 使用独立的 LibreOffice 临时副本。即使 PDF 目录完整，也须单独确认 DOCX 的目录状态。
+Windows 默认复用更新目录及页码的 Word 实例，重新打开回填后的 DOCX，以打印质量导出带标题书签的 PDF。预览和交付共用这份 PDF。独立 pdf 命令只读打开临时副本。自动模式下 Word 不可用时尝试 LibreOffice。用 `--renderer` 控制 PDF 引擎，用 `--page-cache` 控制 DOCX 页码来源。显式使用 `--page-cache libreoffice` 时同步使用 LibreOffice 渲染，不能与 `--renderer word` 合用。即使 PDF 目录完整，也须单独确认 DOCX 的目录状态。
 
 ## 交叉引用
 

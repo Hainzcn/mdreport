@@ -15,7 +15,7 @@ Markdown 报告导出工具。将 Markdown 源文件转换为 Word 文档，按�
 ```
 Markdown → 源文件检查 → Pandoc → 样式后处理 → 结构校验 → DOCX
   可选目录 → Word 根据标题生成目录并写入原生域结果
-  预览或 PDF → LibreOffice 导出一次 PDF → 页面检查、PNG 总览和可选交付 PDF
+  预览或 PDF → Windows 优先 Word，其他平台用 LibreOffice → 导出一次 PDF → 页面检查、PNG 总览和可选交付 PDF
 ```
 
 ## 系统要求
@@ -25,9 +25,9 @@ Markdown → 源文件检查 → Pandoc → 样式后处理 → 结构校验 →
 | pandoc | 3.12.1（已验证） | Markdown → docx | 须位于 `PATH` |
 | Python | ≥ 3.8（验证于 3.10.11） | 运行脚本 | 无需安装本工具，源码目录直接执行 |
 | PyYAML | 6.0.3（已验证） | 读取配置 | `pip install pyyaml` |
-| LibreOffice | 26.8（已验证） | docx → PDF | 自动探测常见安装路径，或 `PATH` 中的 `soffice` |
+| LibreOffice | 26.8（已验证） | 可选的 PDF 后备引擎 | 自动探测常见安装路径，或 `PATH` 中的 `soffice` |
 | PyMuPDF | 1.28.2（已验证） | 读取页数、生成预览和页面提示 | `python -m pip install pymupdf`，导出 PDF 本身无需它 |
-| Microsoft Word 和 pywin32 | Windows 下可选 | 计算 Word 首次打开所需的页码 | 安装 Word，在同一 Python 执行 `python -m pip install pywin32` |
+| Microsoft Word 和 pywin32 | Windows 下可选 | 更新目录、页码并原生导出 PDF | 安装 Word，在同一 Python 执行 `python -m pip install pywin32` |
 
 不需要页码缓存时可用 `--page-cache off` 跳过分页。基础 DOCX 构建不依赖 Office。
 
@@ -111,7 +111,7 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 
 ## 视觉复核
 
-预览和交付 PDF 共用一次 LibreOffice 导出。PyMuPDF 从同一份 PDF 读取文字、图片和线条的坐标，检查分页并绘制预览。只加 `--review` 时临时 PDF 会自动清理。若 `page_cache.renderer` 为 Word，目录页码按 Word 计算，预览页码按 LibreOffice 计算。交付 DOCX 时请在 Word 核对关键页。两种引擎的实测差异见[验证记录](docs/验证记录.md)。
+预览和交付 PDF 共用一次 PDF 导出。Windows 默认复用更新目录和页码的 Word 实例，Word 不可用时尝试 LibreOffice。PyMuPDF 从同一份 PDF 读取文字、图片和线条的坐标，检查分页并绘制预览。只加 `--review` 时临时 PDF 会自动清理。`page_cache.renderer` 和 `renderer.name` 分别记录页码来源和 PDF 渲染引擎。交付 DOCX 时请在 Word 核对关键页。两种引擎的实测差异见[验证记录](docs/验证记录.md)。
 
 用 `--agent --review` 构建后，打开每个 `preview` 路径。总览根据纸张宽高自动分行，页间距为 4 像素，按从左到右、从上到下的顺序阅读。保留整页和页边距。默认每张 8 页，按 4 列 × 2 行排列。横向页保留比例，最后一张不足 8 页自动紧凑分行。可用 `review.pages_per_sheet` 设为 1～8 页。长文档的文件名标明页段。
 
@@ -126,7 +126,7 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 - **公式编号** 将 `[$v=s/t$]{#eq-speed}` 独占一段，正文写 `式[](#eq-speed)` 或 `[速度公式](#eq-speed)`。公式使用当前节的居中制表位，编号使用右对齐制表位，长公式预留不足时另行排号。编号使用 SEQ，引用使用带 `\h` 的 REF 域，正文中的编号可跳转并保持正文样式。按章编号与图表共用 `--caption-numbering chapter`。`--review` 在 `review.equations` 返回实测偏差，W314 附局部图，W315 表示无法定位。
 - **内部链接** 由 `build` 和 `check 成品.docx` 共用同一统计逻辑。统计正文 XML 中的书签超链接及 REF、PAGEREF 域。目录内的页码域随目录链接只计一次，仍检查目标书签。`fields` 包含其他域，不能当作链接数。
 - **原稿与版式** 通过 JSON 的 `diagnostics[].category` 区分（`source`、`layout`）。W115 保留行号、数量和提示，级别为 `info`，不会单独触发 `WITH WARNINGS`。
-- **题目试排** 可用 `python src/mdreport.py build report.md --fit-title --agent`。额外调用一次 LibreOffice 并用 PyMuPDF 检测孤字，按半磅调整，最多缩小 2 磅。显式字号和手动换行优先。自动开启最终预览，仍有孤字时保留 W311。试排失败时保留原字号并提示 W407。
+- **题目试排** 可用 `python src/mdreport.py build report.md --fit-title --agent`。额外调用一次所选渲染引擎 并用 PyMuPDF 检测孤字，按半磅调整，最多缩小 2 磅。显式字号和手动换行优先。自动开启最终预览，仍有孤字时保留 W311。试排失败时保留原字号并提示 W407。
 - **配置建议** W311 可测得字号时、W312 受可放宽的配置上限限制时，输出可合并的 `suggested_yaml` 片段。I117 列出项目模板、同名 YAML 和以 profile 或 mdreport 为独立后缀的配置候选。传入 `--profile` 后不再推荐。
 - **W311** 提示题目末行孤立的汉字，排除显式换行。可在继承 `default` 的项目配置里设置 `styles.title_size_pt: 20`，允许半磅值。省略时保留模板字号。
 - **W312** 提示图片受限，提供图号、源行、请求和实际宽度以及限制来源。`figure.landscape_max_width_cm` 和 `figure.portrait_max_width_cm` 分别覆盖横向节与纵向节的上限，默认沿用 `figure.max_width_cm`。
@@ -169,7 +169,8 @@ python src/mdreport.py import-template <sample.docx> --name <name> [--project <d
 | 选项 | 适用命令 | 说明 |
 |---|---|---|
 | `-o, --output` | `build` | 输出路径；扩展名非 `.docx` 时自动修正。缺省为输入文件同名 `.docx` |
-| `--pdf` | `build` | 转换完成后调用 LibreOffice 导出 PDF |
+| `--pdf` | `build` | 转换完成后导出 PDF |
+| `--renderer auto/word/libreoffice` | `build`、`pdf` | 默认自动选择，指定引擎时不回退。兼容页码模式需使用 LibreOffice |
 | `--review` | `build` | 生成总览、可疑页提示和对应的高清图。单独使用时不发布 PDF |
 | `--review-quality` | build | 总览清晰度，可用 `auto`、`low`、`standard`、`high`，自动启用预览 |
 | `--review-pages` | build | 指定高清页，页码从 1 开始，逗号分隔，自动启用预览 |

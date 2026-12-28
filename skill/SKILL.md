@@ -17,7 +17,9 @@ python "./scripts/mdreport.py" build "D:/课程 项目/报告.md" --agent --revi
 
 交付前加 `--preflight --review` 检查占位、题注和版式。仅需快速导出时去掉这两个选项。交付 PDF 请加 `--pdf`。默认在源文件旁生成同名 DOCX，已有同名成品通常会被替换，可用 `-o "目标路径.docx"` 改名。
 
-构建自带源文件和 DOCX 结构检查，直接使用随包模板。初次排查环境或缺少依赖时运行 `python "./scripts/mdreport.py" doctor`。DOCX 需要 Python、PyYAML 和 Pandoc，PDF 另需 LibreOffice，页面预览还需 PyMuPDF。自动化调用用 `--json` 替换 `--agent`。
+构建自带源文件和 DOCX 结构检查，直接使用随包模板。初次排查环境或缺少依赖时运行 `python "./scripts/mdreport.py" doctor`。DOCX 需要 Python、PyYAML 和 Pandoc，Windows 导出 PDF 优先使用桌面版 Microsoft Word 和 pywin32，LibreOffice 为可选后备引擎。其他平台使用 LibreOffice。页面预览另需 PyMuPDF。自动化调用用 `--json` 替换 `--agent`。
+
+`build` 和 `pdf` 默认使用 `--renderer auto`。用 `--renderer word` 或 `--renderer libreoffice` 固定引擎，失败时不切换。构建时复用更新目录和页码的 Word 实例导出 PDF，预览读取同一份 PDF。仅用 `--review` 时自动清理临时 PDF。已有文档可用 `python "./scripts/mdreport.py" pdf "报告.docx" --renderer word` 导出。
 
 ## 最小示例
 

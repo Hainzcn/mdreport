@@ -4,7 +4,9 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
+import time
 import sys
 import zipfile
 from pathlib import Path
@@ -86,7 +88,7 @@ def _fill(path, result, pages, engine, toc=None):
 
 
 def _safe_for_word(path):
-    # Only the temporary, freshly generated document is eligible. Avoid macros,
+    # Open temporary copies only. Avoid macros,
     # linked objects, external templates or active field instructions.
     with zipfile.ZipFile(path) as z:
         for name in z.namelist():
@@ -159,42 +161,83 @@ def _word_contents(copy, layout, pages):
     return "".join(out), mapping
 
 
-def _measure_word(path, names, update_toc):
+def _measure_word(doc, path, names, update_toc):
+    doc.Bookmarks.ShowHidden = True
+    doc.Repaginate()
+    if update_toc:
+        if doc.TablesOfContents.Count != 1:
+            raise ValueError("Word 未识别唯一目录域")
+        toc = doc.TablesOfContents.Item(1)
+        toc.Update()
+    for item in doc.Fields:
+        if item.Code.Text.strip().startswith("PAGEREF "):
+            item.Update()
+    doc.Repaginate()
+    if update_toc:
+        toc.UpdatePageNumbers()
+        doc.Repaginate()
+        toc.UpdatePageNumbers()
+    doc.Bookmarks.ShowHidden = True
+    pages = {}
+    for name in set(names):
+        loc = doc.Bookmarks.Item(name).Range
+        loc.Collapse(1)
+        pages[name] = loc.Information(1)  # wdActiveEndAdjustedPageNumber
+    info = dict(pages=pages, total=doc.ComputeStatistics(2))
+    if update_toc:
+        info["field"] = next(f.Code.Text.strip() for f in doc.Fields
+                             if f.Code.Text.strip().startswith("TOC "))
+        doc.SaveAs2(str(path.with_name("word-cache.docx")), FileFormat=12, AddToRecentFiles=False)
+    return info
+
+
+def _word_job(path, layout, pdf):
     import win32com.client
+    from reporting import Result
     app = win32com.client.DispatchEx("Word.Application")
     doc = None
     try:
         app.Visible = False
         app.DisplayAlerts = 0
         app.AutomationSecurity = 3
-        doc = app.Documents.Open(str(path), ConfirmConversions=False, ReadOnly=True,
-                                 AddToRecentFiles=False, Visible=False)
-        doc.Bookmarks.ShowHidden = True
-        doc.Repaginate()
-        if update_toc:
-            if doc.TablesOfContents.Count != 1:
-                raise ValueError("Word 未识别唯一目录域")
-            toc = doc.TablesOfContents.Item(1)
-            toc.Update()
-        for item in doc.Fields:
-            if item.Code.Text.strip().startswith("PAGEREF "):
-                item.Update()
-        doc.Repaginate()
-        if update_toc:
-            toc.UpdatePageNumbers()
-            doc.Repaginate()
-            toc.UpdatePageNumbers()
-        doc.Bookmarks.ShowHidden = True
-        pages = {}
-        for name in set(names):
-            loc = doc.Bookmarks.Item(name).Range
-            loc.Collapse(1)
-            pages[name] = loc.Information(1)  # wdActiveEndAdjustedPageNumber
-        info = dict(pages=pages, version=str(app.Version), total=doc.ComputeStatistics(2))
-        if update_toc:
-            info["field"] = next(f.Code.Text.strip() for f in doc.Fields
-                                 if f.Code.Text.strip().startswith("TOC "))
-            doc.SaveAs2(str(path.with_name("word-cache.docx")), FileFormat=12, AddToRecentFiles=False)
+
+        def open_doc():
+            return app.Documents.Open(str(path), ConfirmConversions=False, ReadOnly=True,
+                                      AddToRecentFiles=False, Visible=False)
+
+        info = dict(version=str(app.Version), path=str(app.Path))
+        if layout:
+            doc = open_doc()
+            toc = bool(layout.get("toc"))
+            info.update(_measure_word(doc, path, layout["page_targets"], toc))
+            doc.Close(0)
+            doc = None
+            if toc:
+                layout["toc_styles"] = {int(k): v for k, v in layout["toc_styles"].items()}
+            cache = _word_contents(path.with_name("word-cache.docx"), layout, info["pages"]) if toc else None
+            result = Result("build")
+            result.layout = layout
+            filled = path.with_name("filled.docx")
+            shutil.copyfile(path, filled)
+            path = filled
+            _fill(path, result, info["pages"], "Word", cache)
+            info["pages"] = result.trace["page_numbers"]
+        if pdf:
+            # Export the final OOXML, keeping the same isolated Word instance.
+            try:
+                doc = open_doc()
+                if not layout:
+                    # A standalone DOCX may contain an unpopulated native TOC.
+                    for table in doc.TablesOfContents:
+                        if not table.Range.Text.strip():
+                            table.Update()
+                doc.Repaginate()
+                started = time.monotonic()
+                doc.ExportAsFixedFormat(str(pdf), 17, OpenAfterExport=False,
+                                        OptimizeFor=0, CreateBookmarks=1)
+                info["export_seconds"] = round(time.monotonic() - started, 3)
+            except Exception as exc:
+                info["export_error"] = str(exc)
         return info
     finally:
         try:
@@ -202,6 +245,19 @@ def _measure_word(path, names, update_toc):
                 doc.Close(0)
         finally:
             app.Quit(0)
+
+
+def run_word(path, layout=None, pdf=None):
+    if not _safe_for_word(path):
+        raise ValueError("含外部资源或不支持的域，已跳过 Word 自动化")
+    keys = ("page_targets", "uncached_xml", "toc", "toc_styles", "toc_depth", "toc_field")
+    fields = {k: layout[k] for k in keys if k in layout} if layout else {}
+    proc = subprocess.run([sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve()), str(path)],
+                          input=json.dumps([fields, str(pdf) if pdf else None]).encode(),
+                          capture_output=True, timeout=240, creationflags=subprocess.CREATE_NO_WINDOW)
+    if proc.returncode:
+        raise RuntimeError(proc.stderr.decode("utf-8", "replace").strip()[-500:])
+    return json.loads(proc.stdout)
 
 
 def prepare(path, result):
@@ -221,17 +277,11 @@ def prepare(path, result):
     result.layout.update(page_targets=targets, uncached_xml=_signature(xml))
     if mode in ("word", "auto") and word_available():
         try:
-            if not _safe_for_word(path):
-                raise ValueError("含外部资源或不支持的域，已跳过 Word 自动化")
-            proc = subprocess.run([sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve()), str(path)],
-                                  input=json.dumps([targets, bool(toc)]).encode(), capture_output=True, timeout=150,
-                                  creationflags=subprocess.CREATE_NO_WINDOW)
-            if proc.returncode:
-                raise RuntimeError(proc.stderr.decode("utf-8", "replace").strip()[-500:])
-            info = json.loads(proc.stdout)
-            pages = info.pop("pages")
-            cache = _word_contents(path.with_name("word-cache.docx"), result.layout, pages) if toc else None
-            _fill(path, result, pages, "Word", cache)
+            pdf = result.layout.get("word_pdf")
+            info = run_word(path, result.layout, pdf)
+            os.replace(path.with_name("filled.docx"), path)
+            result.trace["page_numbers"] = info.pop("pages")
+            result.cache.update(status="cached", renderer="Word", count=len(targets))
             if toc:
                 result.cache["toc"] = "word"
             result.trace["word"] = info
@@ -344,6 +394,6 @@ def from_pdf(result, pdf):
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(_measure_word(Path(sys.argv[1]), *json.load(sys.stdin))))
+        print(json.dumps(_word_job(Path(sys.argv[1]), *json.load(sys.stdin))))
     except Exception as exc:
         sys.exit(str(exc))

@@ -474,38 +474,42 @@ def cmd_build(md: Path, out: Path, prof=None, do_pdf=False, *, profile_path=DEFA
     md, out = md.resolve(), out.absolute()
     result.trace.update(input=str(md), requested_output=str(out), pdf_requested=do_pdf,
                         review_requested=review, requested_pages=sorted(pages))
-    try:
-        previous_review(md, result)
-        publishing.options(md, result, bibliography, csl, toc_depth)
-        if prof is None:
-            result.trace["profile"] = str(profile_path.resolve())
-            prof = load_profile(profile_path)
-        build_docx(md, out, prof, result, rebuild)
-    except BuildError as exc:
-        result.issue(exc.code, str(exc))
-    except FILE_ERRORS as exc:
-        result.issue("E300", f"请检查文件路径、权限、配置和 DOCX 完整性。{exc}")
-    if out.parent.is_dir():
-        result.start_log(result.docx or out)
-    if not result.docx:
-        return result.finish(1, mode)
-    if review and not result.log:
-        result.review["status"] = "failed"
-    code = 0
-    if do_pdf or (review and result.log) or result.layout.get("cache_from_pdf"):
-        code = render(result, find_soffice(), do_pdf, set(pages))
-    page_cache.finish(result)
-    return result.finish(code, mode)
+    with TemporaryDirectory(prefix="mdreport-word-") as work:
+        if (do_pdf or review) and result.layout.get("renderer") != "libreoffice":
+            result.layout["word_pdf"] = Path(work) / "report.pdf"
+        try:
+            previous_review(md, result)
+            publishing.options(md, result, bibliography, csl, toc_depth)
+            if prof is None:
+                result.trace["profile"] = str(profile_path.resolve())
+                prof = load_profile(profile_path)
+            build_docx(md, out, prof, result, rebuild)
+        except BuildError as exc:
+            result.issue(exc.code, str(exc))
+        except FILE_ERRORS as exc:
+            result.issue("E300", f"请检查文件路径、权限、配置和 DOCX 完整性。{exc}")
+        if out.parent.is_dir():
+            result.start_log(result.docx or out)
+        if not result.docx:
+            return result.finish(1, mode)
+        if review and not result.log:
+            result.review["status"] = "failed"
+        code = 0
+        if do_pdf or (review and result.log) or result.layout.get("cache_from_pdf"):
+            code = render(result, do_pdf, set(pages))
+        page_cache.finish(result)
+        return result.finish(code, mode)
 
 
-def cmd_pdf(docx: Path, mode="text") -> int:
+def cmd_pdf(docx: Path, mode="text", renderer="auto") -> int:
     result = Result("pdf")
     docx = docx.resolve()
     if not docx.is_file() or docx.suffix.lower() != ".docx":
         result.issue("E300", f"请指定已有 DOCX 文件：{docx}")
         return result.finish(1, mode)
     result.docx = docx
-    code = render(result, find_soffice(), True, set())
+    result.layout["renderer"] = renderer
+    code = render(result, True, set())
     return result.finish(code, mode)
 
 
@@ -574,7 +578,7 @@ def cmd_doctor(profile_path, as_json=False):
             record("template", True, True, note)
         except (BuildError, *FILE_ERRORS) as exc:
             record("template", True, False, f"请检查参考文档。{exc}")
-    office = binary("LibreOffice", find_soffice(), False, "PDF 和预览需安装 LibreOffice 或将 soffice 加入 PATH。")
+    office = binary("LibreOffice", find_soffice(), False, "可选后备引擎，使用 Word 时无需安装。")
     try:
         import page_review
         mupdf = record("PyMuPDF", False, True, page_review.pymupdf.__file__, page_review.pymupdf.VersionBind)
@@ -582,8 +586,9 @@ def cmd_doctor(profile_path, as_json=False):
         mupdf = record("PyMuPDF", False, False, f"预览需运行 python -m pip install -U pymupdf。{exc}")
     word = page_cache.word_available()
     record("Word", False, word, "Word 已注册，已找到 pywin32。实际分页以构建结果为准。" if word
-           else "按 Word 分页缓存页码需 Windows、Microsoft Word 和 pywin32。")
+           else "Word 导出与页码缓存需 Windows、Microsoft Word 和 pywin32。")
     ok = all(x["ok"] for x in checks if x["required"])
+    office = word or office
     ready = dict(docx=ok, pdf=ok and office, review=ok and office and mupdf, word_page_cache=ok and word)
     code = 0 if ok else 1
     if as_json:
@@ -622,6 +627,8 @@ def main():
     ap.add_argument("--pdf", action="store_true", help="同时交付 PDF")
     ap.add_argument("--toc", action="store_true", help="生成可跳转目录，默认显示三级章节")
     ap.add_argument("--toc-depth", type=int, choices=range(1, 7), help="指定目录层级，自动启用目录")
+    ap.add_argument("--renderer", choices=("auto", "word", "libreoffice"),
+                    help="PDF 和预览默认优先使用 Windows Word，失败时尝试 LibreOffice")
     ap.add_argument("--page-cache", choices=("auto", "word", "libreoffice", "off"),
                     help="原生目录默认由 Word 更新，失败时保留空域；libreoffice 显式启用兼容目录缓存")
     ap.add_argument("--check-captions", action="store_true", help="检查相邻重复题注、重号、乱序和缺号")
@@ -656,6 +663,11 @@ def main():
         options["caption_numbering"] = a.caption_numbering
     if a.command != "build" and a.page_cache:
         ap.error("--page-cache 仅用于 build")
+    if a.renderer and a.command not in ("build", "pdf"):
+        ap.error("--renderer 仅用于 build 或 pdf")
+    if a.page_cache == "libreoffice" and a.renderer == "word":
+        ap.error("LibreOffice 兼容页码缓存需要 LibreOffice 渲染")
+    options["renderer"] = a.renderer or ("libreoffice" if a.page_cache == "libreoffice" else "auto")
     options["page_cache"] = a.page_cache or "auto"
     if a.fit_title:
         if a.command != "build":
@@ -709,7 +721,7 @@ def main():
         ap.error(f"{a.command} 请给出输入文件路径")
     target = Path(a.target)
     if a.command == "pdf":
-        return cmd_pdf(target, mode)
+        return cmd_pdf(target, mode, a.renderer or "auto")
     if a.command == "check":
         result = Result("check")
         result.layout.update(options)

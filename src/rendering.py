@@ -1,9 +1,11 @@
-"""Run LibreOffice once for both the optional PDF and the visual review."""
+"""Share one Word or LibreOffice PDF for both the optional PDF and the visual review."""
 import os
 import re
 import shutil
 import subprocess
 import time
+import zipfile
+from xml.etree import ElementTree as ET
 from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
@@ -80,13 +82,11 @@ def title_probe(docx, layout):
     import pagination
     from reporting import Result
 
-    executable = find_soffice()
-    if not executable:
-        raise RuntimeError("缺少 LibreOffice")
     probe = Result("build")
+    probe.layout["renderer"] = layout.get("renderer", "auto")
     probe.docx = docx
     with TemporaryDirectory(dir=docx.parent) as work:
-        pdf = _convert(probe, executable, Path(work))
+        pdf = _choose_pdf(probe, Path(work))
         with pagination.pymupdf.open(str(pdf)) as doc:
             return pagination.probe_title(doc, layout)
 
@@ -134,17 +134,55 @@ def _inspect(result, pdf, page_review, requested):
             result.issue("W402", f"无法读取页数，请打开 PDF 核实。{exc}")
 
 
-def render(result, executable, deliver_pdf, requested):
-    reviewing = result.review["status"] == "not_run"
+def _choose_pdf(result, work):
+    mode = result.layout.get("renderer", "auto")
+    error = result.trace.get("word_error")
+    if mode != "libreoffice" and not result.layout.get("cache_from_pdf") and page_cache.word_available():
+        try:
+            if error:
+                raise RuntimeError(error)
+            info = result.trace.get("word")
+            if info and result.layout.get("word_pdf"):
+                pdf = result.layout["word_pdf"]
+            else:
+                source = work / "input.docx"
+                shutil.copyfile(result.docx, source)
+                pdf = work / "word-output.pdf"
+                info = page_cache.run_word(source, pdf=pdf)
+                result.trace["word"] = info
+            if "export_error" in info:
+                raise RuntimeError(info["export_error"])
+            with pdf.open("rb") as stream:
+                if stream.read(5) != b"%PDF-":
+                    raise RuntimeError("Word 未生成有效 PDF")
+            staged = work / "native.pdf"
+            shutil.move(str(pdf), staged)
+            result.renderer = dict(name="Word", version=info["version"], path=info["path"])
+            return staged
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired, zipfile.BadZipFile, ET.ParseError) as exc:
+            error = result.trace["word_export_error"] = str(exc)
+    if mode == "word":
+        raise RuntimeError(error or "请在 Windows 安装 Word 和 pywin32。")
+    executable = find_soffice()
     if not executable:
-        if not (reviewing or deliver_pdf):
-            return 0
-        if reviewing:
+        if result.review["status"] == "not_run":
             result.review["status"] = "unavailable"
-        missing = "PDF 未导出" if deliver_pdf else "预览未生成"
-        result.issue("E401" if deliver_pdf else "W401",
-                     f"已保留 DOCX，{missing}。请安装 LibreOffice 或将 soffice 加入 PATH。")
-        return 2 if deliver_pdf else 0
+        if mode == "libreoffice":
+            raise RuntimeError("未找到 LibreOffice，请安装或改用 --renderer auto。")
+        raise RuntimeError((f"Word: {error}。" if error else "") + "未找到可用引擎，请安装 Word 和 pywin32 或 LibreOffice。")
+    if error and mode == "auto":
+        result.issue("W408", f"Word 自动化失败，改用 LibreOffice。{error}")
+    try:
+        version = tool_version(executable)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        version = "unknown"
+        result.issue("W406", f"无法确认 LibreOffice 版本，请用 doctor 核对。{exc}")
+    result.renderer = dict(name="LibreOffice", version=version, path=executable)
+    return _convert(result, executable, work)
+
+
+def render(result, deliver_pdf, requested):
+    reviewing = result.review["status"] == "not_run"
     try:
         import page_review
     except (ImportError, OSError, RuntimeError) as exc:
@@ -157,14 +195,8 @@ def render(result, executable, deliver_pdf, requested):
             if not deliver_pdf:
                 return 0
     try:
-        version = tool_version(executable)
-    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
-        version = "unknown"
-        result.issue("W406", f"无法确认 LibreOffice 版本，请用 doctor 核对。{exc}")
-    result.renderer = dict(name="LibreOffice", version=version, path=executable)
-    try:
         with TemporaryDirectory(dir=result.docx.parent, prefix=".mdreport-") as work:
-            fresh = _convert(result, executable, Path(work))
+            fresh = _choose_pdf(result, Path(work))
             if page_review is not None:
                 _inspect(result, fresh, page_review, requested)
             if deliver_pdf:
@@ -178,7 +210,7 @@ def render(result, executable, deliver_pdf, requested):
         if result.review["status"] == "not_run":
             result.review["status"] = "failed"
         if deliver_pdf and not result.pdf:
-            result.issue("E401", f"已保留 DOCX，PDF 未导出。检查 LibreOffice 和输出权限后重试 pdf 命令。{exc}")
+            result.issue("E401", f"已保留 DOCX，PDF 未导出。检查渲染引擎和输出权限后重试 pdf 命令。{exc}")
             return 2
-        result.issue("W401", f"请检查 LibreOffice 和临时目录权限。{exc}")
+        result.issue("W401", f"请检查渲染引擎和临时目录权限。{exc}")
     return 0
