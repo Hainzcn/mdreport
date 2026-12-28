@@ -18,6 +18,23 @@ python "./scripts/mdreport.py" profiles --project "D:/项目"
 python "./scripts/mdreport.py" build "D:/项目/报告.md" --profile default
 ~~~
 
+## 个人复核偏好
+
+用户可在主目录 `.mdreport/config.yaml` 只写 `review`。`MDREPORT_CONFIG` 指定其他用户文件，值为 `off` 时忽略用户文件。用户未要求修改个人偏好时，只为当前项目使用 `--profile`。项目 YAML 逐字段覆盖用户偏好，可用 `doctor --profile 项目.yaml --json` 核对 `user_config` 和 `review_settings`。以下示例将非末页留白阈值调到 45%，其余阈值保持默认。放到用户文件时去掉 `extends`。
+
+~~~yaml
+extends: default
+review:
+  whitespace:
+    bottom_blank_ratio: 0.45
+    severe_blank_ratio: 0.75
+    last_page_blank_ratio: 0.75
+  equations: {center_offset_pt: 5, right_offset_pt: 3, min_gap_pt: 5}
+  overflow: {text_pt: 4, object_pt: 2}
+~~~
+
+默认非末页阈值是 0.55。比例取 0～1，严重阈值不得低于普通阈值。`whitespace.enabled: false` 关闭 W320 和 W301，仍检查 W303。默认检查多页稿首页 `check_first_page`，跳过单页稿 `check_single_page: false`、可识别的封面 `ignore_cover` 和独立目录 `ignore_toc`，主动分页或分节按 `downgrade_explicit_breaks` 降为信息。`equations`、`overflow` 的单位均为磅。按告警码设 `review.severity`，如 `severity: {W320: info}`，可选 `default`、`warning`、`info`、`"off"`。仅支持版式告警，不通过降低级别代替实际复核。
+
 ## 首次导入
 
 先查看建议，核对题目、标题层级、正文、题注、表格和代码样式。自动匹配按名称或唯一大纲级别进行。`fallback` 表示将使用标准样式。需要替换时带上一个或多个 `--map 角色=样式名`，可用 `styles 样板.docx --json` 查看全部候选。

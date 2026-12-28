@@ -1,9 +1,9 @@
 ---
 name: mdreport
-description: 撰写、续写、润色或检查中文 Markdown 报告，按模板导出 Word DOCX、PDF 和预览图。支持可编辑公式、图表、代码、目录、交叉引用、参考文献、横向页面及导入 Word 样板。直接修改已有 Word 的修订或批注时改用文档编辑流程。
+description: 用 Markdown 撰写和维护中文报告，按模板程序化生成可编辑的 Word 文档（DOCX），无需为每份报告编写 Python 排版脚本。适用于根据材料起草、续写、润色、检查或转换已有稿件。支持 Word 原生多级列表、自动目录、题注与交叉引用域，可将 LaTeX 转为可编辑公式，另可导出 PDF 和预览图。处理已有 Word 文档中的修订或批注时改用文档编辑流程。
 ---
 
-# Markdown 报告撰写与导出
+# 用 Markdown 撰写和生成 Word 报告
 
 ## 先按任务选入口
 

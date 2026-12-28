@@ -1042,6 +1042,15 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
         pos = max(pos, e)
     buf.append(body[pos:])
     new_body = "".join(buf)
+    if layout.get("review_requested"):
+        # Retain boundary text only. A PDF page number cannot be inferred from a
+        # break count because the renderer can insert its own page breaks.
+        breaks = re.split(r'<w:br\b[^>]*w:type="page"[^>]*>|'
+                          r'<w:pageBreakBefore\b(?![^>]*w:val="(?:0|false|off)")[^>]*>|'
+                          r'</w:sectPr>', new_body)
+        if len(breaks) > 1:
+            segments = [para_text(part) for part in breaks]
+            layout["explicit_breaks"] = [(a[-80:], b[:80]) for a, b in zip(segments, segments[1:])]
     stats.update(sequence_fields=fields.seq_count, reference_fields=fields.refs,
                  numbered_bibliography=len(fields.bibliographies))
 

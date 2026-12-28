@@ -25,6 +25,7 @@ sys.path.insert(0, str(HERE))
 
 import history  # noqa: E402
 import docxpost  # noqa: E402
+import review_config  # noqa: E402
 import profiles  # noqa: E402
 import publishing  # noqa: E402
 import source_checks  # noqa: E402
@@ -45,7 +46,31 @@ except ImportError:  # pragma: no cover
 # --------------------------------------------------------------------------- #
 # 配置
 # --------------------------------------------------------------------------- #
-def load_profile(path: Path, parents=()) -> dict:
+def configured_profile(path):
+    """Load personal review defaults only for the requested build/check/doctor."""
+    location = os.getenv("MDREPORT_CONFIG")
+    user = {}
+    source = None
+    if location != "off":
+        config = Path(location).expanduser() if location else Path.home() / ".mdreport/config.yaml"
+        if location or config.exists():
+            if yaml is None:
+                raise BuildError("E200", "缺少 PyYAML，请运行 python -m pip install PyYAML")
+            try:
+                data = yaml.safe_load(config.read_text(encoding="utf-8-sig"))
+                if not isinstance(data, dict) or set(data) != {"review"}:
+                    raise ValueError("用户配置仅支持 review，模板请用 --profile 指定")
+                user = data["review"]
+                review_config.resolve(user)
+                source = str(config.resolve())
+            except (OSError, ValueError, yaml.YAMLError) as exc:
+                raise BuildError("E201", f"请检查用户配置 {config}。{exc}") from exc
+    prof = load_profile(path, user=user)
+    prof["user_config"] = source
+    return prof
+
+
+def load_profile(path: Path, parents=(), *, user=None) -> dict:
     if yaml is None:
         raise BuildError("E200", "缺少 PyYAML，请运行 python -m pip install PyYAML")
     path = path.resolve()
@@ -65,9 +90,14 @@ def load_profile(path: Path, parents=()) -> dict:
             if Path(parent).suffix.lower() not in (".yaml", ".yml"):
                 raise BuildError("E201", f"未找到内置配置 {parent}，也可使用相对 YAML 路径。")
             base_path = path.parent / parent
-        base = load_profile(base_path, (*parents, path))["raw"]
+        base = load_profile(base_path, (*parents, path), user=user)["raw"]
         for key, value in raw.items():
-            if isinstance(value, dict) and isinstance(base.get(key), dict) and key != "reference":
+            if key == "review":
+                try:
+                    base[key] = review_config.merge(base.get(key, {}), value)
+                except ValueError as exc:
+                    raise BuildError("E201", f"{path}。{exc}") from exc
+            elif isinstance(value, dict) and isinstance(base.get(key), dict) and key != "reference":
                 base[key].update(value)
             else:
                 base[key] = value
@@ -107,13 +137,10 @@ def load_profile(path: Path, parents=()) -> dict:
         raise BuildError("E201", "numbering.captions 请填写 continuous 或 chapter")
     if not isinstance(excluded, list) or not all(isinstance(t, str) and t.strip() for t in excluded):
         raise BuildError("E201", "numbering.unnumbered_titles 请填写标题文字列表")
-    per_sheet = raw.get("review", {}).get("pages_per_sheet", 8)
-    if type(per_sheet) is not int or not 1 <= per_sheet <= 8:
-        raise BuildError("E201", "review.pages_per_sheet 请填写 1 至 8 之间的整数")
-    if raw.get("review", {}).get("page_number_corner", "left") not in ("left", "right"):
-        raise BuildError("E201", "review.page_number_corner 请填写 left 或 right")
-    if raw.get("review", {}).get("quality", "auto") not in ("auto", "low", "standard", "high"):
-        raise BuildError("E201", "review.quality 请填写 auto、low、standard 或 high")
+    try:
+        review = review_config.resolve(user or {}, raw.get("review", {}))
+    except ValueError as exc:
+        raise BuildError("E201", f"{path}。{exc}") from exc
     for name in ("font", "east_asia_font"):
         if name in code and not isinstance(code[name], str):
             raise BuildError("E201", f"请将 code.{name} 设为字体名称")
@@ -163,7 +190,7 @@ def load_profile(path: Path, parents=()) -> dict:
             re.compile(cfg[key])
         except (re.error, TypeError) as exc:
             raise BuildError("E201", f"请修正 {path} 中的正则表达式 {key}。{exc}") from exc
-    return {"raw": raw, "cfg": cfg}
+    return {"raw": raw, "cfg": cfg, "review": review}
 
 
 def ensure_reference(raw: dict, force=False, *, inspect_only=False) -> Path:
@@ -393,9 +420,12 @@ def build_docx(md, out, prof, result, rebuild):
     if not check_source(md, prof, result):
         return
     raw = prof["raw"]
-    result.layout["page_number_corner"] = raw.get("review", {}).get("page_number_corner", "left")
-    result.layout["pages_per_sheet"] = raw.get("review", {}).get("pages_per_sheet", 8)
-    result.layout.setdefault("review_quality", raw.get("review", {}).get("quality", "auto"))
+    review = dict(prof["review"])
+    if "review_quality" in result.layout:
+        review["quality"] = result.layout["review_quality"]
+    result.layout.update(review_settings=review, page_number_corner=review["page_number_corner"],
+                         pages_per_sheet=review["pages_per_sheet"], review_quality=review["quality"])
+    result.trace.update(user_config=prof.get("user_config"), review_settings=review)
     for original in (md, raw["reference"]["file"], raw["reference"].get("source")):
         if original and out.resolve() == original.resolve():
             raise BuildError("E300", "请用 -o 指定不同于模板或源文件的输出路径")
@@ -463,6 +493,7 @@ def cmd_build(md: Path, out: Path, prof=None, do_pdf=False, *, profile_path=DEFA
               review=False, pages=(), mode="text", rebuild=False, bibliography=(), csl=None,
               toc_depth=None, options=None) -> int:
     result = Result("build", review)
+    result.layout["review_requested"] = review
     result.layout.update(options or {})
     md, out = md.resolve(), out.absolute()
     result.trace.update(input=str(md), requested_output=str(out), pdf_requested=do_pdf,
@@ -475,7 +506,7 @@ def cmd_build(md: Path, out: Path, prof=None, do_pdf=False, *, profile_path=DEFA
             publishing.options(md, result, bibliography, csl, toc_depth)
             if prof is None:
                 result.trace["profile"] = str(profile_path.resolve())
-                prof = load_profile(profile_path)
+                prof = configured_profile(profile_path)
             build_docx(md, out, prof, result, rebuild)
         except BuildError as exc:
             result.issue(exc.code, str(exc))
@@ -535,6 +566,7 @@ def shell_command(args):
 def cmd_doctor(profile_path, as_json=False, explicit=False):
     """Check installation without generating a reference or rendering a report."""
     checks = []
+    prof = {}
 
     def record(name, required, ok, detail, version=None):
         checks.append(dict(name=name, required=required, ok=ok, version=version, detail=detail))
@@ -557,7 +589,7 @@ def cmd_doctor(profile_path, as_json=False, explicit=False):
     record("PyYAML", True, yaml_ok, yaml.__file__ if yaml_ok else "python -m pip install -U PyYAML", version)
     binary("Pandoc", shutil.which("pandoc"), True, "请安装 Pandoc 并加入 PATH，用 pandoc --version 核对。")
     try:
-        prof = load_profile(profile_path)
+        prof = configured_profile(profile_path)
     except (BuildError, *FILE_ERRORS) as exc:
         record("profile", True, False, f"{profile_path}。{exc}")
         record("template", True, False, "请先修复配置，再检查模板。")
@@ -605,8 +637,12 @@ def cmd_doctor(profile_path, as_json=False, explicit=False):
         repairs.append([sys.executable, "-m", "pip", "install", "-U", "PyYAML"])
     if as_json:
         print(json.dumps(dict(command="doctor", status="ok" if ok else "error", exit_code=code,
-                              ready=ready, checks=checks, recommended_argv=invocation, repair_argv=repairs), ensure_ascii=False))
+                              ready=ready, checks=checks, user_config=prof.get("user_config"),
+                              review_settings=prof.get("review"), recommended_argv=invocation,
+                              repair_argv=repairs), ensure_ascii=False))
     else:
+        if prof.get("user_config"):
+            print("用户配置 " + prof["user_config"])
         for item in checks:
             level = "必需" if item["required"] else "可选"
             status = "OK" if item["ok"] else "FAIL"
@@ -631,7 +667,7 @@ def page_numbers(value):
 
 def main():
     ap = argparse.ArgumentParser(prog="mdreport", description="Markdown → Word 报告导出")
-    ap.add_argument("--version", action="version", version="%(prog)s 2.8.1")
+    ap.add_argument("--version", action="version", version="%(prog)s 2.9.0")
     ap.add_argument("command", choices=["build", "clean", "check", "pdf", "styles", "doctor", "profiles", "import-template"])
     ap.add_argument("target", nargs="?", help="build/check 传 md；pdf 传 docx；styles 可传模板")
     ap.add_argument("-o", "--output", help="输出 docx 路径")
@@ -779,7 +815,7 @@ def main():
                 for name in missing:
                     result.issue("E105", f"Word 域或内部链接指向已失效书签 {name}。", identifier=name, subtype="unresolved_ref")
                 return result.finish(int(bool(missing)), mode)
-            prof = load_profile(a.profile)
+            prof = configured_profile(a.profile)
             publishing.options(target.resolve(), result, a.bibliography, a.csl)
             if check_source(target.resolve(), prof, result) and result.trace["publishing"]["pandoc_args"]:
                 run_pandoc(target.resolve(), None, None, prof["raw"], result)

@@ -1,16 +1,19 @@
 # mdreport
 
-mdreport 帮助智能体根据材料撰写中文 Markdown 报告、按指定范围润色或只读检查。命令行工具将已有 Markdown 按模板排版为 Word 文档，可同时交付 PDF 和带页码的 PNG 总览。支持项目模板、目录、交叉引用、本地参考文献与横竖分节。
+mdreport 是一款面向智能体的技能，用于程序化生成 Word 报告（DOCX）。**用 Markdown 撰写和维护源稿，一条命令即可按模板生成可编辑的报告。**
 
-## 概述
+智能体可以专注于分析材料、组织论证和核对数据，无需为每份报告编写和维护大段 Python 排版脚本。修改结论、补充图表或调整章节时，只需编辑 `.md` 文件，改动可以逐行对比。换用另一套 Word 模板时，直接用原稿重新生成即可。
 
-工具以 pandoc 为转换内核，在此基础上增加一层文档结构后处理，解决三件事：
+## Word 原生功能
 
-1. **版式与内容分离。** 正文字体、字号、页边距、页脚来自参考文档。代码样式、图片上限和表格规则由配置控制。
-2. **语义样式而非直接格式。** 标题、正文、题注、表格分别落到模板中对应的语义样式上（`heading N`、`Body Text`、`Caption` 等），便于将正文粘贴进其他文档后由目标模板重新适配。
-3. **中文报告的表格规范。** 默认采用三线表，顶线和底线各 1.5 磅，表头下方 0.75 磅。根据正文和单元格内公式的宽度分配列宽。
+- **多级列表与自动目录**　一级至三级标题使用 Word 原生多级列表编号。加上 `--toc` 即可插入目录域，Word 根据标题生成目录并更新页码。
+- **题注与交叉引用**　图表题注和公式编号使用原生 `SEQ` 域，正文通过 `REF` 域引用编号。在 Word 中可以跳转到引用目标，也可以更新域刷新编号。
+- **可编辑公式**　源稿中的行内和独立 LaTeX 公式经 Pandoc 转换为 Word 原生公式（OMML），交付后仍可用 Word 公式编辑器修改。
+- **模板与样式**　标题、正文、题注和表格使用模板中的对应样式。可导入已有 Word 样板，复用字体、页边距和页脚等设置。
 
-处理流程：
+## 构建流程
+
+mdreport 提供命令行接口，便于在脚本中批量生成报告。除了 DOCX，还可以导出 PDF 和带页码的 PNG 预览图，用于交付和版式复核。
 
 ```
 Markdown → 源文件检查 → Pandoc → 样式后处理 → 结构校验 → DOCX
@@ -135,7 +138,8 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 
 总览和高清图在每页左上角显示常规字重的页码。**绿色数字**表示该页没有触发自动分页警告，**红底白字**表示需重点查看。两种标记均只写入 PNG，交付文件不加标记。要额外查看某几页的高清图，可用 `--review-pages 1,3`。
 
-- **W301** 在多页文档中提示末页正文只分布在页面顶部约 30% 内。单页短文不触发此项。对照前一页和末页总览，识别到文献自然续排时降为提示。
+- **W320** 在非末页的版心底部留白超过 55% 时提示，超过 75% 提高优先级。对照 `page` 和 `related_page` 检查下页开头的图片、表格和段落。识别到主动分页或分节时默认降为信息，独立封面与目录页可识别时跳过。见[调整留白与告警](#调整留白与告警)。
+- **W301** 在多页文档的末页版心底部留白超过 75% 时提示。单页短稿默认跳过。对照前一页和末页总览，识别到文献自然续排、主动分页或分节时降为信息。
 - **W303** 提示正文区域疑似空白。优先使用模板页边距，纸张尺寸无法对应时忽略顶部和底部各约 7.5%。
 - **W305** 提示图与图题跨页。对照 `page` 和 `related_page`，两页都生成高清图。通过 DOCX 的题注文字匹配下一页页首和上一页的图像位置。
 - **W306 / W308** 提示页尾标题或表题下未发现正文、图片或表格。使用 DOCX 段落样式、PDF 书签和渲染位置，排除页脚页码。
@@ -282,7 +286,7 @@ build 会先执行源文件检查。缺图、标题跳级、标准管线表数�
 | 无序列表 | 无序列表正文 + 原生项目符号 | 仿宋，圆点缩进 1 字符，正文和续行缩进 2 字符，嵌套每级增加 2 字符 |
 | `表 N　…` | Caption（表题） | 放在表格上方，随首行分页 |
 | 图片 | Captioned Figure + Caption | 居中，限制版心宽高，预留紧邻标题与图题的空间，图片跟随下方图题 |
-| 表格 | Table | 三线表，无竖线和数据行分隔线，跨页重复表头。普通行避免拆分，过高行允许跨页。小表尽量同页 |
+| 表格 | Table | 默认三线表，顶线和底线各 1.5 磅，表头下方 0.75 磅，无竖线和数据行分隔线。跨页重复表头。普通行避免拆分，过高行允许跨页。小表尽量同页 |
 | 代码块 | Source Code | 保留缩进、换行与语法标识，短块尽量同页，长块允许跨页 |
 
 标题 1～3 与多级列表双向关联。常规图题与表题使用内置 Caption 样式和 `SEQ 图`、`SEQ 表` 短标签序列，正文通过 REF 引用。单条数字引文的方括号和数字都在同一个编号项交叉引用域中。
@@ -292,6 +296,51 @@ build 会先执行源文件检查。缺图、标题跳级、标准管线表数�
 标题、图片段和表题使用 Word 原生 `keepNext`，题注和短代码块使用 `keepLines`。代码允许长标识符在字符间折行，不向源代码插入额外字符。参见 [Microsoft 的 WordWrap 属性说明](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.wordwrap?view=openxml-3.0.1)。显式分页和复杂模板仍需用渲染结果复核。
 
 ## 配置
+
+### 调整留白与告警
+
+要让一个项目在正文页底部留白超过 45% 时告警，可保存以下 `report.yaml`。
+
+~~~yaml
+extends: default
+review:
+  whitespace:
+    bottom_blank_ratio: 0.45
+~~~
+
+~~~powershell
+python src/mdreport.py doctor --profile report.yaml --json
+python src/mdreport.py build report.md --profile report.yaml --review --agent
+~~~
+
+要让个人偏好用于所有报告，可把上例的 `review` 部分保存到用户主目录的 `.mdreport/config.yaml`（Windows 为 `$HOME\.mdreport\config.yaml`），去掉 `extends`。文件可选，程序不会替你创建。环境变量 `MDREPORT_CONFIG` 可指定其他用户配置路径，设为 `off` 可跳过用户配置。用户文件仅接受 `review`，不会从项目目录自动加载模板或执行额外的 Pandoc 参数。
+
+同一字段依次采用内置默认值、用户偏好、显式 `--profile` 的父配置和子配置、命令行覆盖值（如 `--review-quality`）。`review` 下的各组按字段合并。`doctor --json` 的 `user_config` 和 `review_settings` 显示实际来源与合并结果，构建日志在 `trace` 中记录本次生效值。配置错误请核对 E201 和具体字段名。
+
+留白率按最后可见内容到版心下边界的距离除以版心高度估算，包含文字、图形和表格的渲染结果，忽略上下页边距。`review.page_map["2"].bottom_blank_ratio` 可查第 2 页实测值，未发现可见内容时为 `null`，独立检查 W303。像素取样、图片内边距、页眉页脚侵入版心都会影响结果。单页短稿、封面和目录豁免仅适用于留白比例。W320 和 W301 不会自动修改稿件或强制压缩图片。
+
+| `review.whitespace` 字段 | 默认值 | 作用 |
+|---|---|---|
+| `enabled` | `true` | 控制 W320 与 W301，保留 W303 |
+| `bottom_blank_ratio` | `0.55` | 非末页超过此值触发 W320 |
+| `severe_blank_ratio` | `0.75` | 超过此值从 P2 提升为 P1，不能低于普通阈值 |
+| `last_page_blank_ratio` | `0.75` | 末页超过此值触发 W301 |
+| `check_first_page` / `check_single_page` | `true` / `false` | 分别检查多页文档首页和单页稿，单页稿沿用末页阈值 |
+| `ignore_cover` / `ignore_toc` | 均为 `true` | 跳过能识别的纯封面和独立目录页 |
+| `downgrade_explicit_breaks` | `true` | 检测到分页或分节边界时降为信息 |
+
+比例范围为 0～1，恰好等于阈值时不触发。需要调整公式和越界容差或单独降级一条告警时，可在同一 `review` 下添加以下配置。示例中的磅数为默认值。
+
+~~~yaml
+review:
+  equations: {center_offset_pt: 5, right_offset_pt: 3, min_gap_pt: 5}
+  overflow: {text_pt: 4, object_pt: 2}
+  severity: {W320: info, W301: "off"}
+~~~
+
+`equations` 控制 W314 的公式中心偏差、编号右缘偏差和最小同排间距。`overflow` 控制 W307 的文字与其他对象越界容差，纸面裁切 W309 仍单独判断。磅数必须是非负有限数。`severity` 可逐项设为 `warning`、`info`、`"off"` 或 `default`，分别表示强制告警、仅提示、关闭、恢复内置判断。仅支持版式告警 W301、W303、W305～W312、W314、W315、W317～W320。信息不会单独触发标红和高清页。源文件错误和渲染失败仍会报告。
+
+### 模板与排版
 
 默认规则见 `src/profile.yaml`。项目 YAML 可继承 `default`、`academic` 或另一个 YAML，未覆盖的模板路径相对定义它们的文件解析。循环继承报告 E201。
 
@@ -442,7 +491,7 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.8.1。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.9.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
 
 ## 许可证
 

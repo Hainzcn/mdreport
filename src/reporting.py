@@ -7,9 +7,10 @@ from pathlib import Path
 
 
 if __package__:
-    from . import history
+    from . import history, review_config
 else:
     import history
+    import review_config
 
 
 class BuildError(Exception):
@@ -35,11 +36,14 @@ class Result:
         self.started = time.monotonic()
 
     def issue(self, code, message, severity=None, **location):
+        severity = review_config.level(self.layout, code, severity)
+        if severity == "off":
+            return
         severity = severity or ("error" if code.startswith("E") else "warning")
         category = {"1": "source", "2": "profile", "4": "render"}.get(code[1:2], "build")
         if code == "I117":
             category = "profile"
-        if code in ("I313", "I316", "W317", "W318", "W319") or ("W301" <= code <= "W315" and code not in ("W302", "W304")):
+        if code in ("I313", "I316") or code in review_config.LAYOUT_WARNINGS:
             category = "layout"
         if code in ("E101", "E105"):
             location.setdefault("subtype", "invalid_input" if code == "E101" else "invalid_reference")
@@ -152,20 +156,20 @@ class Result:
             if self.review.get("page_shift") or self.review.get("new_pages"):
                 print("new: {} | page_shift: {}".format(self.review["new_pages"], self.review["page_shift"]))
         context = set(self.review.get("context_pages", []))
+        hidden_pages = reused - context
         for item in self.review["overviews"]:
-            if all(n in reused - context for n in range(item["first_page"], item["last_page"] + 1)):
+            if all(n in hidden_pages for n in range(item["first_page"], item["last_page"] + 1)):
                 continue
             print(f"preview: {item['path']}")
         for item in self.review["details"]:
-            if item["page"] in reused and item["page"] not in requested:
+            if item["page"] in hidden_pages and item["page"] not in requested:
                 continue
             print("page {page}: {path}".format(**item))
         # Limit repeated source diagnostics, but always locate every flagged page.
         repeated = {}
         hidden = 0
         for issue in self.diagnostics:
-            if agent and issue.get("page") in reused and issue["code"] in (
-                    "W301", "W303", "W305", "W306", "W307", "W308", "W309", "W310", "W311", "W314", "W317", "W318", "W319"):
+            if agent and issue.get("page") in hidden_pages and issue["code"] in review_config.LAYOUT_WARNINGS:
                 continue
             if agent and self.log and issue["code"] in ("W101", "E101"):
                 key = issue["code"]

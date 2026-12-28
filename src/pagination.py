@@ -8,6 +8,11 @@ import unicodedata
 
 import pymupdf
 
+if __package__:
+    from . import review_config
+else:
+    import review_config
+
 
 def _key(text):
     return "".join(unicodedata.normalize("NFKC", text).split()).replace("\u200b", "")
@@ -22,17 +27,107 @@ def _body(page, layout):
     return pymupdf.Rect(0, 0.075 * height, width, 0.925 * height)
 
 
-def _ink_warning(page, body, count):
-    """Raster evidence also covers charts, scanned pages and outlined text."""
-    scale = 300 / max(page.rect.width, page.rect.height)
-    gray = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY)
+def _blank_ratio(page, body, pictures):
+    """Measure from the last visible row inside the text area, excluding running matter."""
+    scale = 600 / max(page.rect.width, page.rect.height)
+    gray = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY,
+                           clip=(0, body.y0, page.rect.width, body.y1), alpha=False)
     pixels = gray.samples
-    for y in range(min(gray.height, int(body.y1 * scale)) - 1, int(body.y0 * scale), -1):
+    for y in range(gray.height - 1, -1, -1):
         if min(pixels[y * gray.stride:(y + 1) * gray.stride]) < 185:
-            if count > 1 and page.number == count - 1 and y < gray.height * 0.30:
-                return "W301", "末页内容集中在顶部，请核对分页和代码块是否跨页。"
-            return None
-    return "W303", "正文区域疑似空白，请检查分页符或图片是否缺失。"
+            # Count white padding inside a placed figure as occupied space.
+            bottom = max((b.y1 for b in pictures if b.intersects(body)), default=0)
+            return round(max(0, min(1 - (y+1)/gray.height, (body.y1-bottom)/body.height)), 4)
+    return None
+
+
+def _front_matter(n, lines, pictures, layout, options):
+    if not lines or pictures:
+        return
+    parts = [_key(text) for _, text in lines]
+    title = _key(layout.get("report_title", ""))
+    if n == 1 and options["ignore_cover"]:
+        meta = "".join(_key(p["text"]) for p in layout.get("paragraphs", [])
+                       if p["kind"] in ("title", "info")) or title
+        if meta and "".join(parts) == meta:
+            return "cover"
+    if not options["ignore_toc"] or not layout.get("toc"):
+        return
+    # Require directory evidence and no ordinary paragraphs. Renderers can
+    # split page numbers and dot leaders into separate text runs.
+    entries = {_key(row[1]) for row in layout["toc"]}
+    found = False
+    for text in parts:
+        if text in ("目录", title) or re.fullmatch(r"[.·…]*\d+", text):
+            continue
+        if text in entries or re.sub(r"[.·…]*\d+$", "", text) in entries:
+            found = True
+        else:
+            return
+    if found and ("目录" in parts or any(re.search(r"[.·…]{2,}\d*$", t) for t in parts)):
+        return "toc"
+
+
+def _break_pages(rows, layout):
+    """Map intentional breaks to preceding pages. Do not guess across repeated labels."""
+    pairs = list(enumerate(zip(rows, rows[1:]), 1))
+    reasons = {n: "section" for n, (a, b) in pairs if a["landscape"] != b["landscape"]}
+    for left, right in layout.get("explicit_breaks", ()):
+        tail, head = _key(left)[-24:], _key(right)[:24]
+        before = {n for n, (a, _) in pairs if len(tail) >= 4 and a["end"].endswith(tail)}
+        after = {n for n, (_, b) in pairs if len(head) >= 4 and b["start"].startswith(head)}
+        matches = before & after if before and after else before | after
+        if len(matches) == 1:
+            reasons.setdefault(matches.pop(), "explicit_break")
+    return reasons
+
+
+def _spacing_issues(rows, layout, options):
+    breaks = _break_pages(rows, layout) if options["downgrade_explicit_breaks"] else {}
+    for n, row in enumerate(rows, 1):
+        ratio = row["bottom_blank_ratio"]
+        if ratio is None:
+            yield dict(page=n, code="W303", message="正文区域疑似空白，请检查分页符或图片是否缺失。")
+            continue
+        if not options["enabled"] or row["skip"]:
+            continue
+        single = len(rows) == 1
+        if single and not options["check_single_page"]:
+            continue
+        if n == 1 and not single and not options["check_first_page"]:
+            continue
+        last = n == len(rows)
+        threshold = options["last_page_blank_ratio" if last else "bottom_blank_ratio"]
+        if ratio <= threshold:
+            continue
+        info = dict(page=n, bottom_blank_ratio=ratio, threshold=threshold,
+                    message=f"版心底部留白 {ratio:.1%}，超过阈值 {threshold:.1%}。")
+        if last:
+            info.update(code="W301", priority="P2")
+            if not single:
+                info["context_page"] = n-1
+            reason = "bibliography" if row["references"] else breaks.get(n-1)
+            if reason:
+                info.update(severity="info", reason=reason)
+                info["message"] += "请核对参考文献自然续排。" if row["references"] else "末页由主动分页或分节开始，请确认排版意图。"
+            else:
+                info["message"] += "请核对末页分页和代码块是否跨页。"
+        else:
+            kind = rows[n]["first"]
+            severe = ratio > options["severe_blank_ratio"]
+            info.update(code="W320", priority="P1" if severe else "P2", related_page=n+1,
+                        next_object_type=kind, severe=severe, severe_threshold=options["severe_blank_ratio"])
+            reason = breaks.get(n)
+            if reason:
+                info.update(severity="info", reason=reason)
+                hint = "检测到主动分页或分节，请确认留白是否符合预期。"
+            else:
+                hint = {"figure": "核对下页图片与题注的高度及同页要求。",
+                        "table": "核对下页表格高度及整表同页设置。",
+                        "heading": "核对下页标题与后续段落的同页设置。"}.get(kind, "核对下页开头、分页符和段落同页设置。")
+            info.update(suggested_fix=hint)
+            info["message"] += hint
+        yield info
 
 
 def _overflow(box, limit, tolerance, hanging=0):
@@ -43,7 +138,7 @@ def _overflow(box, limit, tolerance, hanging=0):
     return None
 
 
-def _scan(page, body):
+def _scan(page, body, limits=review_config.DEFAULTS["overflow"]):
     lines, pictures, excess = [], [], []
     paper = page.rect
 
@@ -55,7 +150,7 @@ def _scan(page, body):
         in_body = box.y1 > body.y0 and box.y0 < body.y1
         if not hit and in_body:
             region = "版心"
-            hit = _overflow(box, body, 4 if kind == "文字" else 2, hanging)
+            hit = _overflow(box, body, limits["text_pt" if kind == "文字" else "object_pt"], hanging)
         if hit:
             side, amount = hit
             boundary = (paper if region == "纸面" else body)["左上右下".index(side)]
@@ -283,7 +378,7 @@ def _separate_labels(page, lines, pending):
     return rows
 
 
-def _equation_rows(lines, body, page, pending, measurements):
+def _equation_rows(lines, body, page, pending, measurements, limits=review_config.DEFAULTS["equations"]):
     """Measure the math and its label independently, including stacked fractions."""
     for tag, text in lines:
         key = _key(text)
@@ -313,9 +408,9 @@ def _equation_rows(lines, body, page, pending, measurements):
                     right_offset_pt=round(right, 2), gap_pt=None if item["split"] else round(gap, 2))
         measurements.append(data)
         del pending[key]
-        triggers = [name for name, hit in (("center_offset_pt", abs(delta) > 5),
-                                           ("right_offset_pt", abs(right) > 3),
-                                           ("gap_pt", not item["split"] and gap < 5)) if hit]
+        triggers = [name for name, hit in (("center_offset_pt", abs(delta) > limits["center_offset_pt"]),
+                                           ("right_offset_pt", abs(right) > limits["right_offset_pt"]),
+                                           ("gap_pt", not item["split"] and gap < limits["min_gap_pt"])) if hit]
         if triggers:
             reason = f"中心偏差 {delta:+.1f} pt，编号右边缘偏差 {right:+.1f} pt"
             if not item["split"]:
@@ -430,6 +525,9 @@ def inspect_pages(doc, layout):
     def labels(key):
         return {_key(name): name for name in layout.get(key, []) if _key(name)}
 
+    settings = layout.get("review_settings", review_config.DEFAULTS)
+    space = settings["whitespace"]
+    rows = []
     headings = labels("headings")
     captions = labels("captions")
     tables = labels("table_captions")
@@ -453,23 +551,33 @@ def inspect_pages(doc, layout):
     for page in doc:
         n = page.number + 1
         body = _body(page, layout)
-        lines, pictures, overflows = _scan(page, body)
+        lines, pictures, overflows = _scan(page, body, settings["overflow"])
         if pending:
-            rows = _separate_labels(page, lines, pending)
-            issues.extend(_equation_rows(rows, body, n, pending, measurements))
+            formula_lines = _separate_labels(page, lines, pending)
+            issues.extend(_equation_rows(formula_lines, body, n, pending, measurements, settings["equations"]))
         if layout.get("formula_anchors"):
             formula_pages[n] = lines
         if layout.get("tables"):
             table_pages[n] = body, lines
         issues.extend(_orphans(page, lines, objects))
-        warning = _ink_warning(page, body, len(doc))
-        if warning:
-            item = dict(page=n, code=warning[0], message=warning[1])
-            if warning[0] == "W301":
-                item.update(context_page=n-1, priority="P2")
-                if _reference_continuation(previous_lines, lines, layout.get("bibliography_text")):
-                    item.update(severity="info", message=f"末页疑似参考文献自然续排，请对照第 {n-1}、{n} 页总览。")
-            issues.append(item)
+        text = _key("".join(value for _, value in lines))
+        first = "unknown"
+        if pictures and (not lines or min(b.y0 for b in pictures) <= lines[0][0].y0 + 3):
+            first = "figure"
+        elif _match(lines, tables):
+            first = "table"
+        elif _match(lines, headings):
+            first = "heading"
+        # Word list counters are present in the PDF but absent in DOCX text.
+        start = text
+        if first == "heading":
+            start = re.sub(r"^(?:[一二三四五六七八九十百]+、|\d+(?:\.\d+){1,2})", "", text)
+        rows.append(dict(bottom_blank_ratio=_blank_ratio(page, body, pictures),
+                         skip=_front_matter(n, lines, pictures, layout, space),
+                         landscape=page.rect.width > page.rect.height, first=first,
+                         start=start[:24], end=text[-24:],
+                         references=n == len(doc) and _reference_continuation(
+                             previous_lines, lines, layout.get("bibliography_text"))))
         for excess in overflows:
             _locate(excess, lines, layout)
             clipped = excess["region"] == "纸面"
@@ -501,6 +609,15 @@ def inspect_pages(doc, layout):
                     msg = f"图题“{name[:45]}”与第 {n-1} 页的插图疑似分离，请对照两页。"
                     issues.append(dict(page=n, related_page=n-1, code="W305", message=msg, label=name))
         previous_images, previous_lines = pictures, lines
+    layout["bottom_blank_ratios"] = [r["bottom_blank_ratio"] for r in rows]
+    issues.extend(_spacing_issues(rows, layout, space))
     issues.extend(_formula_pages(layout, formula_pages))
     issues.extend(_table_evidence(layout, table_pages))
-    return sorted(issues, key=lambda item: (item.get("priority", "P1"), item["code"] != "W309"))
+    visible = []
+    for item in issues:
+        level = review_config.level(layout, item["code"])
+        if level != "off":
+            if level:
+                item = dict(item, severity=level)
+            visible.append(item)
+    return sorted(visible, key=lambda item: (item.get("priority", "P1"), item["code"] != "W309"))

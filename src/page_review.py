@@ -187,6 +187,8 @@ def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
     issues = inspect_pages(doc, layout)
     flagged, regions = {}, {}
     for issue in issues:
+        if issue.get("severity") == "info":
+            continue
         if issue.get("bbox_pt") and len(issue["bbox_pt"]) == 4:
             regions.setdefault(issue["page"], []).append(issue)
         for key in ("page", "related_page"):
@@ -194,6 +196,8 @@ def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
                 flagged.setdefault(issue[key], []).append(issue["code"])
     report = index_pages(doc, [], [], issues, layout)
     pages = report["page_map"]
+    for n, ratio in enumerate(layout.get("bottom_blank_ratios", []), 1):
+        pages[str(n)]["bottom_blank_ratio"] = ratio
     overviews, details = [], []
     for start in range(1, count + 1, per_sheet):
         last = min(start + per_sheet - 1, count)
@@ -230,13 +234,21 @@ def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
         report = _classify(pages, layout)
     pending = set(report["pending_pages"])
     context = {d["context_page"] for d in issues if d["page"] in pending and "context_page" in d}
+    # A changed neighbour can explain a gap on an otherwise unchanged page.
+    paired = set()
+    for issue in issues:
+        if issue["code"] == "W320" and issue.get("severity") != "info":
+            pair = {issue["page"], issue["related_page"]}
+            if pair & pending:
+                paired.update(pair - pending)
+    context.update(paired)
     report["context_pages"] = sorted(context)
     visible = pending | context
     images = [s for s in overviews if any(n in visible for n in range(s["first_page"], s["last_page"]+1))]
     for d in details:
         if d["page"] in pending:
             images.extend(d["crops"])
-        if d["page"] in pending or d["page"] in requested:
+        if d["page"] in pending or d["page"] in paired or d["page"] in requested:
             images.append(d)
     report.update(recommended_images_to_view=list(dict.fromkeys(i["path"] for i in images)),
                   quality=layout.get("review_quality", "auto"), pending_images=len(images),
@@ -346,7 +358,7 @@ def index_pages(doc, overviews, details, issues, layout):
         pages[str(n)] = dict(overview=sheets.get(n), detail=detail.get("path"), sha256=digest.hexdigest(),
                              crops=detail.get("crops", []), warnings_sha256=_signature(warnings),
                              relative_warnings_sha256=relative, related_offsets=offsets,
-                             codes=[d["code"] for d in warnings], reviewed=False)
+                             codes=[d["code"] for d in warnings if d.get("severity") != "info"], reviewed=False)
     return _classify(pages, layout)
 
 

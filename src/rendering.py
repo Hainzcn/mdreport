@@ -107,8 +107,8 @@ def _inspect(result, pdf, page_review, requested):
                 found = {row["label"] for row in measured}
                 for item in result.layout["equations"]:
                     if item["label"] not in found:
-                        warnings.append(dict(code="W315", label=item["label"],
-                                             message=f"未能独立定位公式 {item['label']} 与编号，请检查换行及间距。"))
+                        result.issue("W315", f"未能独立定位公式 {item['label']} 与编号，请检查换行及间距。",
+                                     label=item["label"])
             for issue in warnings:
                 if issue["code"] in ("W310", "W317"):
                     # Enrich the original pre-render diagnostic, preserving its source line.
@@ -120,7 +120,8 @@ def _inspect(result, pdf, page_review, requested):
             invalid = sorted(page for page in requested if page > len(doc))
             for page in invalid:
                 result.issue("W405", f"文档共 {len(doc)} 页，请指定范围内的高清页码。", page=page)
-            has_warning = any(w.get("severity") != "info" for w in warnings)
+            has_warning = any(w.get("severity") != "info" for w in warnings) or any(
+                d["code"] == "W315" and d["severity"] == "warning" for d in result.diagnostics)
             result.review.update(status="warnings" if has_warning or invalid else "ready",
                                  flagged_pages=[item["page"] for item in details if item["codes"]],
                                  overviews=overviews, details=details)
