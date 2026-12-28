@@ -159,7 +159,7 @@ def _confirmed(layout, n):
         path = Path(crop["path"])
         if layout.get("review_against") and path.parent != Path(layout["review_against"]).resolve().parent:
             return False
-        if not path.is_file():
+        if not path.is_file() or path.is_symlink():
             return False
     return True
 
@@ -238,7 +238,8 @@ def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
             images.extend(d["crops"])
         if d["page"] in pending or d["page"] in requested:
             images.append(d)
-    report.update(quality=layout.get("review_quality", "auto"), pending_images=len(images),
+    report.update(recommended_images_to_view=list(dict.fromkeys(i["path"] for i in images)),
+                  quality=layout.get("review_quality", "auto"), pending_images=len(images),
                   pending_pixels=sum(i["pixels"] for i in images),
                   elapsed_seconds=round(time.monotonic()-started, 3))
     if index is not None:

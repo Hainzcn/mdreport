@@ -1,5 +1,6 @@
 """Markdown 报告导出。运行 python mdreport.py --help 查看命令。"""
 import argparse
+from contextlib import ExitStack
 from copy import deepcopy
 import json
 import math
@@ -22,6 +23,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 
+import history  # noqa: E402
 import docxpost  # noqa: E402
 import profiles  # noqa: E402
 import publishing  # noqa: E402
@@ -205,7 +207,28 @@ def run_pandoc(md: Path, out: Path, ref: Path, raw: dict, result: Result):
     r = subprocess.run(cmd, capture_output=True)
     messages = r.stderr.decode("utf-8", "replace").strip()
     result.trace["pandoc"] = dict(returncode=r.returncode, stderr=messages)
+    other = []
+    for message in messages.splitlines():
+        if not message.startswith("MDREPORT_NOTE "):
+            other.append(message)
+            continue
+        note = json.loads(message.split(" ", 1)[1])
+        key, kind = note["identifier"], note["subtype"]
+        if kind in ("duplicate_label", "double_parentheses"):
+            if result.layout.get("preflight"):
+                fix = "去掉外层括号" if kind == "double_parentheses" else "去掉引用前重复的图或表"
+                result.issue("W122", f"#{key} 的引用会重复显示，{fix}。", suggested_fix=fix, **note)
+            continue
+        if kind == "duplicate_anchor" and any(d.get("identifier") == key and
+                d.get("subtype") == kind and "first_line" in d for d in result.diagnostics):
+            continue
+        problem = {"duplicate_anchor": "重复的交叉引用标识", "unresolved_ref": "未找到交叉引用",
+                   "empty_label": "请填写引用的显示文字"}[kind]
+        result.issue("E105", f"{problem} #{key}，请核对标识和显示文字。", suggested_fix="核对目标标识、唯一性和显示文字。", **note)
+    messages = "\n".join(other)
     publishing.conversion_errors(messages, r.returncode, result.layout)
+    if not r.returncode:
+        result.layout["checks_complete"] = True
     if messages and not r.returncode:
         if re.search("Could not fetch resource|Could not convert TeX math|Could not determine image size.*corrupt", messages, re.I):
             raise BuildError("E203", "请检查图片格式、路径或公式语法：" + messages)
@@ -255,14 +278,14 @@ def check_source(md: Path, prof: dict, result: Result):
     prev = 0
     for ln, lv, txt in info["headings"]:
         if txt and lv > prev + 1 and prev > 0 and not prof["cfg"].get("allow_heading_jump"):
-            result.issue("E101", f"标题跳级 {prev} → {lv}，请补齐层级或调整标题（{txt[:24]}）", line=ln)
+            result.issue("E101", f"标题跳级 {prev} → {lv}，请补齐层级或调整标题（{txt[:24]}）", line=ln, subtype="heading_jump")
         prev = lv
 
     # 图片路径
     for ln, p in info["images"]:
         target = (md.parent / p).resolve()
         if not target.is_file():
-            result.issue("E101", f"图片缺失，请检查相对路径：{target}", line=ln)
+            result.issue("E101", f"图片缺失，请检查相对路径：{target}", line=ln, subtype="missing_image", suggested_fix="核对图片路径和文件名。")
         elif target.stat().st_size < 1024:
             result.issue("W101", f"图片较小（{target.stat().st_size} B），请检查清晰度：{p}", line=ln)
 
@@ -281,7 +304,13 @@ def check_source(md: Path, prof: dict, result: Result):
     words = len(re.findall(r"[\u4e00-\u9fff]", "".join(lines)))
     result.source = dict(path=str(md), characters=words, headings=len(info["headings"]),
                          tables=len(ts), images=len(info["images"]), captions=len(caps))
-    return not any(d["severity"] == "error" for d in result.diagnostics)
+    ok = not any(d["severity"] == "error" for d in result.diagnostics)
+    if not result.trace["publishing"]["pandoc_args"]:
+        result.layout["checks_complete"] = True
+    elif not ok:
+        # Preserve other diagnostics while gathering all unresolved local links.
+        run_pandoc(md, None, None, prof["raw"], result)
+    return ok
 
 
 # --------------------------------------------------------------------------- #
@@ -376,6 +405,8 @@ def build_docx(md, out, prof, result, rebuild):
     with TemporaryDirectory(dir=out.parent, prefix=".mdreport-") as work:
         tmp = Path(work) / "report.docx"
         run_pandoc(md, tmp, ref, raw, result)
+        if any(d["severity"] == "error" for d in result.diagnostics):
+            return
         before = validate_docx(tmp)
         cfg = fitted_config(tmp, prof["cfg"], result)
         result.trace["postprocess"] = docxpost.process(tmp, tmp, cfg, verbose=False,
@@ -399,7 +430,10 @@ def build_docx(md, out, prof, result, rebuild):
                 doc = ET.fromstring(z.read("word/document.xml"))
             links, _, bad = word_fields.references(doc, with_count=True)
             if bad:
-                raise BuildError("E105", "生成的文档有未解析的书签或引用。" + ", ".join(bad))
+                for name in bad:
+                    result.issue("E105", f"生成的文档有未解析的书签或引用 {name}。",
+                                 identifier=name, subtype="unresolved_ref")
+                return
             stats = result.trace["postprocess"]
             result.features = dict(toc_entries=stats["toc_entries"], internal_links=links,
                                    bibliography_entries=stats["bibliography_entries"], sections=stats["sections"])
@@ -409,33 +443,20 @@ def build_docx(md, out, prof, result, rebuild):
 FILE_ERRORS = (OSError, ValueError, KeyError, TypeError, ET.ParseError, ExpatError, zipfile.BadZipFile, re.error)
 
 
-def previous_review(md, result):
-    log = result.layout.get("review_against")
-    if not log:
+def previous_review(md, out, result, stack):
+    arg = result.layout.get("review_against")
+    if not arg:
         return
     try:
-        previous = json.loads(log.read_text(encoding="utf-8-sig"))
-        if (not isinstance(previous, dict) or previous.get("command") != "build"
-                or Path(previous["source"]["path"]).resolve() != md
-                or previous["review"]["status"] not in ("ready", "warnings")):
-            raise ValueError("请使用同一 Markdown 上一次成功生成预览的 build.json")
-        pages = previous["review"]["page_map"]
-        if (not isinstance(pages, dict) or not pages or set(pages) != {str(i+1) for i in range(len(pages))}
-                or previous.get("pages", len(pages)) != len(pages)):
-            raise ValueError("缺少有效页码映射")
-        for info in pages.values():
-            if (not isinstance(info, dict) or not isinstance(info.get("crops", []), list)
-                    or not all(re.fullmatch("[a-f0-9]{64}", info.get(k, ""))
-                               for k in ("sha256", "warnings_sha256"))):
-                raise ValueError("缺少有效的页面或告警摘要")
-        confirmed = result.layout["reviewed_pages"]
+        log, pages = history.baseline(arg, md, out, stack)
+        confirmed = result.layout.get("reviewed_pages", set())
         if confirmed != "all" and any(str(n) not in pages for n in confirmed):
             raise ValueError("复核页码超出基准文档范围")
-        result.layout["previous_review"] = pages
+        result.layout.update(previous_review=pages, review_against=log)
         result.trace.update(review_against=str(log.resolve()), reviewed_pages=(
             "all" if confirmed == "all" else sorted(confirmed)))
-    except (KeyError, TypeError, ValueError, OSError) as exc:
-        raise BuildError("E111", f"复核基准无效，请核对 build.json 和已复核页码。{exc}") from exc
+    except history.INVALID as exc:
+        raise BuildError("E111", f"复核基准无效，请核对路径和页码或用 --review 重新生成预览。{exc}") from exc
 
 
 def cmd_build(md: Path, out: Path, prof=None, do_pdf=False, *, profile_path=DEFAULT_PROFILE,
@@ -446,11 +467,11 @@ def cmd_build(md: Path, out: Path, prof=None, do_pdf=False, *, profile_path=DEFA
     md, out = md.resolve(), out.absolute()
     result.trace.update(input=str(md), requested_output=str(out), pdf_requested=do_pdf,
                         review_requested=review, requested_pages=sorted(pages))
-    with TemporaryDirectory(prefix="mdreport-word-") as work:
+    with ExitStack() as stack, TemporaryDirectory(prefix="mdreport-word-") as work:
         if (do_pdf or review) and result.layout.get("renderer") != "libreoffice":
             result.layout["word_pdf"] = Path(work) / "report.pdf"
         try:
-            previous_review(md, result)
+            previous_review(md, out, result, stack)
             publishing.options(md, result, bibliography, csl, toc_depth)
             if prof is None:
                 result.trace["profile"] = str(profile_path.resolve())
@@ -610,10 +631,12 @@ def page_numbers(value):
 
 def main():
     ap = argparse.ArgumentParser(prog="mdreport", description="Markdown → Word 报告导出")
-    ap.add_argument("--version", action="version", version="%(prog)s 2.6.1")
-    ap.add_argument("command", choices=["build", "check", "pdf", "styles", "doctor", "profiles", "import-template"])
+    ap.add_argument("--version", action="version", version="%(prog)s 2.7.0")
+    ap.add_argument("command", choices=["build", "clean", "check", "pdf", "styles", "doctor", "profiles", "import-template"])
     ap.add_argument("target", nargs="?", help="build/check 传 md；pdf 传 docx；styles 可传模板")
     ap.add_argument("-o", "--output", help="输出 docx 路径")
+    ap.add_argument("--keep-runs", type=int, help="clean 保留的最近成功构建数，默认 3")
+    ap.add_argument("--dry-run", action="store_true", help="clean 仅列出待清理、保留目录及字节数")
     ap.add_argument("--profile", default=DEFAULT_PROFILE, help="模板名或配置 YAML 路径")
     ap.add_argument("--project", type=Path, help="项目模板所在的项目目录，默认为源文件目录或命令工作目录")
     ap.add_argument("--name", help="导入模板的项目名称")
@@ -640,7 +663,7 @@ def main():
     ap.add_argument("--review", action="store_true", help="生成带页码的 PNG 总览和疑似问题页高清图")
     ap.add_argument("--review-quality", choices=("auto", "low", "standard", "high"),
                     help="总览清晰度，自动启用预览。高清整页和局部图不受影响")
-    ap.add_argument("--review-against", type=Path, help="与上次构建的 build.json 比较，自动启用预览")
+    ap.add_argument("--review-against", type=Path, help="与上次构建的 build.json 或 latest 比较，自动启用预览")
     ap.add_argument("--reviewed-pages", type=lambda s: "all" if s == "all" else page_numbers(s),
                     default=set(), metavar="1,3|all", help="确认基准中已实际查看的页面，只有相同页才复用")
     ap.add_argument("--review-pages", type=page_numbers, default=set(), metavar="1,3",
@@ -650,7 +673,7 @@ def main():
     output.add_argument("--agent", action="store_true", help="精简构建结果与诊断")
     output.add_argument("--json", action="store_true", help="标准输出只返回一个 JSON 对象")
     a = ap.parse_args()
-    options = dict(check_captions=a.check_captions or a.preflight,
+    options = dict(preflight=a.preflight, check_captions=a.check_captions or a.preflight,
                    check_placeholders=a.check_placeholders or a.preflight,
                    check_escaping=a.check_escaping or a.preflight, check_language=a.check_language)
     if any(options.values()) and (a.command not in ("build", "check")
@@ -680,7 +703,10 @@ def main():
     if a.review_against:
         a.review = True
         options.update(review_against=a.review_against, reviewed_pages=a.reviewed_pages)
-    if a.command != "build" and (a.review or a.review_pages or a.pdf or a.output or a.rebuild_ref or a.toc or a.toc_depth):
+    if a.command != "clean" and (a.keep_runs is not None or a.dry_run):
+        ap.error("--keep-runs 和 --dry-run 仅用于 clean")
+    if a.command != "build" and (a.review or a.review_pages or a.pdf or (a.output and a.command != "clean")
+                                 or a.rebuild_ref or a.toc or a.toc_depth):
         ap.error("--toc、--toc-depth、--review、--review-quality、--review-pages、--pdf、-o 和 --rebuild-ref 仅用于 build")
     if a.command not in ("build", "check") and (a.bibliography or a.csl):
         ap.error("--bibliography 和 --csl 仅用于 build 或 check")
@@ -720,6 +746,26 @@ def main():
     if not a.target:
         ap.error(f"{a.command} 请给出输入文件路径")
     target = Path(a.target)
+    if a.command == "clean":
+        if (a.keep_runs is not None and a.keep_runs < 0) or not target.is_file():
+            ap.error("clean 需要单个源文件，--keep-runs 不能为负")
+        out = Path(a.output or target).absolute().with_suffix(".docx")
+        try:
+            data = history.clean(target.resolve(), out, 3 if a.keep_runs is None else a.keep_runs, a.dry_run)
+        except history.INVALID as exc:
+            result = Result("clean")
+            result.issue("E112", f"清理中止，请核对构建目录及指针。{exc}")
+            return result.finish(1, mode)
+        if a.json:
+            print(json.dumps(data, ensure_ascii=False))
+        else:
+            for item in data["retained"]:
+                print("保留", item["path"], "、".join(item["reasons"]))
+            for item in data["candidates"]:
+                print("将清理" if a.dry_run else "已清理", item["path"], item["bytes"], "B")
+            print("预计释放" if a.dry_run else "已释放",
+                  data["estimated_bytes" if a.dry_run else "freed_bytes"], "B")
+        return 0
     if a.command == "pdf":
         return cmd_pdf(target, mode, a.renderer or "auto")
     if a.command == "check":
@@ -731,7 +777,7 @@ def main():
                     links, fields, missing = word_fields.references(ET.fromstring(z.read("word/document.xml")), with_count=True)
                 result.features = dict(internal_links=links, fields=len(fields))
                 for name in missing:
-                    result.issue("E105", f"Word 域或内部链接指向已失效书签 {name}。", identifier=name)
+                    result.issue("E105", f"Word 域或内部链接指向已失效书签 {name}。", identifier=name, subtype="unresolved_ref")
                 return result.finish(int(bool(missing)), mode)
             prof = load_profile(a.profile)
             publishing.options(target.resolve(), result, a.bibliography, a.csl)

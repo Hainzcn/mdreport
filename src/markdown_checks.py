@@ -120,7 +120,7 @@ def _tables(lines, result):
             if actual != expected and (strict or detailed):
                 result.issue("E101" if strict else "W119",
                              f"表格列数 {actual} ≠ 表头 {expected}。请核对分隔符，"
-                             r"单元格内的字面竖线写作 A\|B，网址中的竖线用 %7C。", line=j+1)
+                             r"单元格内的字面竖线写作 A\|B，网址中的竖线用 %7C。", line=j+1, subtype="table_columns")
     return starts, rows
 
 

@@ -66,3 +66,10 @@ python "./scripts/mdreport.py" check "报告.docx" --agent
 同一页可能有多条诊断。`review.flagged_pages` 列出所有红底页码，`review.details[].codes` 给出每张高清图关联的警告。单独请求的正常高清页仍为绿色数字。多栏、装饰图形、特殊页眉页脚和无法提取的文字会影响判断。
 
 W118、W119 和两项语言提示均不阻断导出。检查器按常用 Markdown 语法识别上下文，不完整模拟 Pandoc。复杂嵌套、自定义 reader、未标明的引文和跨段改写需人工核实。不会根据单个金额符号、普通下划线或顺序词判错。事实、归因、语气和因果关系按[中文表达](language.md)对照材料判断。
+
+## 多轮构建
+
+- W122 提示 `图[](#f)`、`表[](#t)` 或 `([](#e))` 中重复的标签、括号。仅在 `--preflight` 且能识别对象时提示，`式[](#e)` 可正常使用。
+- W314 的 `triggered_by` 分别使用 `center_offset_pt`、`right_offset_pt`、`gap_pt`。只核对触发项。可先看 `artifact_path`，裁剪失败则看高清页。
+- E111 表示指定的基准不可用。`--review-against latest` 只查同一源稿与输出的最近成功预览。可改用已知有效的原始日志，或不带基准、确认页码重新执行 `--review`。未查看的页不可确认。
+- E112 表示清理中止。核对 `-o`、源稿和指针路径，必要时重新构建后再预演。请保留 `.mdreport/profiles` 和仍需使用的预览。

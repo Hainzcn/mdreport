@@ -160,9 +160,28 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 
 `review.page_map["18"]` 直接定位第 18 页所在总览和高清图，附未加标记页面的像素 SHA-256 及告警摘要。用 `--review-against 上次的build.json` 对照同一源文件，`changed_pages` 包含画面或警告变化的页，`removed_pages` 列出移除页。`--reviewed-pages 1,3` 表示已实际查看基准的第 1、3 页。只有已确认、画面和警告均相同的页面才计入 `reused_pages`。其余页面列在 `pending_pages`。未确认的页面即使没变也需复核。只有确实看过全部基准页才用 `all`。
 
+### 最近预览与清理
+
+~~~powershell
+python src/mdreport.py build report.md --review --json
+# 实际看过上次的第 1 页后
+python src/mdreport.py build report.md --review-against latest --reviewed-pages 1 --json
+python src/mdreport.py clean report.md --keep-runs 3 --dry-run
+python src/mdreport.py clean report.md --keep-runs 3
+~~~
+
+指定过 `-o` 时在重建和清理时使用相同输出路径。每次成功构建原子更新 `.mdreport/<输出主名>/latest_build.json`，有效预览另更新 `latest_review.json`。`latest` 读取后者指向的原始日志，不推定已查看。普通构建和失败构建不会覆盖有效预览。基准不存在、损坏或来源不符时，去掉复核基准参数，使用 `--review` 重建。显式日志路径仍可用。
+
+`clean` 只处理指定源稿与输出位置的完整记录。默认保留最近 3 次成功构建、指针目标和正在使用的基准。活动目录、未知文件、链接和损坏记录跳过，指针异常时中止。先用 `--dry-run` 查看保留原因、候选路径和预计释放字节数。没有自动清理。项目模板在 `.mdreport/profiles`，请勿删除整个 `.mdreport`。
+
+### 机器可读诊断
+
+`build.json` 和构建、检查 JSON 采用 `schema_version: 1`。`summary` 汇总 `errors`、`warnings`、`infos`、`actionable_warnings`。缺图、重复标识和未解析引用分别计入 `missing_images`、`duplicate_anchors`、`unresolved_refs`，按出现次数统计。仅在 `checks_complete` 为真时把这些数值当作本次 Markdown 检查的完整结果。诊断按 `severity` 和 `actionable` 筛选，E101、E105 用 `subtype` 细分。需要定位时读取 `suggested_fix`、`artifact_path`（如有）。W314 的 `triggered_by` 列出越过阈值的测量项。`review.recommended_images_to_view` 汇总需看的总览、裁剪图和高清页。请单独核对 `review.status`。
+
 ## 命令行接口
 
 ```
+python src/mdreport.py clean  <input.md> [-o <output.docx>] [--keep-runs 3] [--dry-run] [--json]
 python src/mdreport.py build  <input.md> [-o <output.docx>] [--preflight] [--check-escaping] [--check-language] [--pdf] [--review] [--review-quality auto|low|standard|high] [--review-pages 1,3] [--agent | --json] [--rebuild-ref] [--profile <name|yaml>] [--toc] [--toc-depth N] [--bibliography <file>] [--csl <file>]
 python src/mdreport.py doctor [--profile <name|yaml>] [--json]
 python src/mdreport.py check  <input.md> [--preflight] [--check-escaping] [--check-language] [--profile <name|yaml>] [--bibliography <file>] [--csl <file>] [--agent | --json]
@@ -411,7 +430,7 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.6.1。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.7.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
 
 ## 许可证
 

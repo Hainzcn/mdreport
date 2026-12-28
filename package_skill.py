@@ -16,7 +16,7 @@ def package():
     for item in [source / "SKILL.md", source / "agents/openai.yaml",
                  source / "licenses/Humanizer-zh.txt", *source.glob("references/*.md")]:
         files[item.relative_to(source)] = item
-    for script in ("mdreport.py", "docxpost.py", "build_reference.py", "reporting.py",
+    for script in ("mdreport.py", "docxpost.py", "build_reference.py", "reporting.py", "history.py",
                    "rendering.py", "page_review.py", "pagination.py", "profiles.py",
                    "publishing.py", "references.lua", "heading_numbers.py",
                    "source_checks.py", "markdown_checks.py", "word_fields.py", "page_cache.py", "word_lists.py", "numeric.csl"):

@@ -86,5 +86,7 @@ $$
 - 构建摘要列出公式、图片和表格数量。诊断中的 `line` 指向源文件，`page` 指向渲染页。按编号查[故障排查](references/troubleshooting.md)。允许缩小题目时可用 `--fit-title` 试排，最多缩小 2 磅。
 - 使用 `--toc` 时，`page_cache.toc` 为 `word` 表示 Word 已填充目录。`pending` 表示空域，需在 Word 更新整个目录并保存。PDF 中有目录不能证明 DOCX 目录已填充。
 - `review` 为 `ready` 或 `warnings` 时逐张查看 `preview`，红底页码对应诊断页。用 `review.page_map["2"]` 查第 2 页的总览、整页和局部图，用 `--review-pages 2,4` 额外放大指定页。
-- 重建时用 `--review-against 上次的build.json --reviewed-pages 1,2` 指定上次实际看过的页码。仅复用画面和告警均未变的页面。`--review-quality high` 提高总览清晰度。
+- 重建时用 `--review-against latest --reviewed-pages 1,2`（也可指定上次的 build.json） 指定上次实际看过的页码。仅复用画面和告警均未变的页面。`--review-quality high` 提高总览清晰度。
 - 只交付本次生成的文件。PDF 导出失败时交付 DOCX 并说明原因。未查看预览时说明尚未复核版式。
+
+自动化复核看 `review.recommended_images_to_view` 和 `summary`。清理前用 `clean 报告.md --keep-runs 3 --dry-run` 查看保留原因和预计释放空间，实际清理去掉 `--dry-run`。如构建指定过 `-o`，保持相同输出路径。

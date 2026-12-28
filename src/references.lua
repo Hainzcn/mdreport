@@ -1,7 +1,10 @@
 -- Resolve ordinary Markdown links after Pandoc has parsed code, math and captions.
 -- A second pass allows forward references. Pandoc writes the actual Word bookmarks.
 function Pandoc(doc)
-  local labels = {}
+  local labels, types = {}, {}
+  local function note(subtype, id)
+    io.stderr:write("MDREPORT_NOTE " .. pandoc.json.encode({subtype=subtype, identifier=id}) .. "\n")
+  end
   local function boundary(block)
     return block.t == "Div" and block.classes:includes("mdreport-section")
   end
@@ -14,7 +17,8 @@ function Pandoc(doc)
     local id = el.identifier
     if not id or id == "" then return end
     if labels[id] then
-      error("MDREPORT_E105 重复的交叉引用标识 #" .. id .. "，请为每个目标设置唯一标识。")
+      note("duplicate_anchor", id)
+      return
     end
     local raw = el.caption and (el.caption.long or el.caption) or el.content
     local label = pandoc.utils.stringify(raw or {})
@@ -24,11 +28,45 @@ function Pandoc(doc)
   end
   doc:walk({Header=register, Figure=register, Table=register, Div=register,
             Span=register, Image=register, CodeBlock=register})
+  -- Only infer types from standalone objects, never id spelling.
+  for i, block in ipairs(doc.blocks) do
+    local span = block.t == "Para" and #block.content == 1 and block.content[1]
+    if block.t == "Figure" then
+      types[block.identifier] = "图"
+    elseif span and span.t == "Span" then
+      if #span.content == 1 and span.content[1].t == "Math" then
+        types[span.identifier] = "eq"
+      elseif (doc.blocks[i+1] and doc.blocks[i+1].t == "Table") or
+             (doc.blocks[i-1] and doc.blocks[i-1].t == "Table") then
+        types[span.identifier] = "表"
+      end
+    end
+  end
+  local function inspect(items)
+    for i, el in ipairs(items) do
+      if el.t == "Link" and el.target:sub(1, 1) == "#" and #el.content == 0 and
+          #el.classes == 0 and i > 1 then
+        local id = el.target:sub(2)
+        local kind = types[id]
+        local left = items[i-1].t == "Str" and items[i-1].text or ""
+        local right = items[i+1] and items[i+1].t == "Str" and items[i+1].text or ""
+        if kind == "eq" then
+          if (left:match("%($") and right:match("^%)")) or
+             (left:match("（$") and right:match("^）")) then note("double_parentheses", id) end
+        elseif kind and left:sub(-#kind) == kind and labels[id] and
+               labels[id]:match("^" .. kind .. "%s*%d+[%d.%-]*$") then
+          note("duplicate_label", id)
+        end
+      end
+    end
+  end
+  doc:walk({Inlines=inspect})
   local function link(el)
     if el.target:sub(1, 1) ~= "#" then return end
     local id = el.target:sub(2)
     if not labels[id] then
-      error("MDREPORT_E105 未找到交叉引用 #" .. id .. "，请核对目标标识。")
+      note("unresolved_ref", id)
+      return
     end
     local kind = nil
     for _, name in ipairs({"page","number","title","literal"}) do
@@ -36,7 +74,8 @@ function Pandoc(doc)
     end
     if #el.content == 0 then
       if labels[id] == "" then
-        error("MDREPORT_E105 请为指向 #" .. id .. " 的链接填写显示文字。")
+        note("empty_label", id)
+        return
       end
       el.content = pandoc.Inlines({pandoc.Str(labels[id])})
       kind = kind or "auto"

@@ -265,11 +265,14 @@ def _equation_rows(lines, body, page, pending, measurements):
                     right_offset_pt=round(right, 2), gap_pt=None if item["split"] else round(gap, 2))
         measurements.append(data)
         del pending[key]
-        if abs(delta) > 5 or abs(right) > 3 or (not item["split"] and gap < 5):
+        triggers = [name for name, hit in (("center_offset_pt", abs(delta) > 5),
+                                           ("right_offset_pt", abs(right) > 3),
+                                           ("gap_pt", not item["split"] and gap < 5)) if hit]
+        if triggers:
             reason = f"中心偏差 {delta:+.1f} pt，编号右边缘偏差 {right:+.1f} pt"
             if not item["split"]:
                 reason += f"，间距 {gap:.1f} pt"
-            yield dict(code="W314", message=f"公式 {key} {reason}，请核对对齐和间距。",
+            yield dict(code="W314", triggered_by=triggers, suggested_fix="核对局部图中超出阈值的偏差或净间距。", message=f"公式 {key} {reason}，请核对对齐和间距。",
                        bbox_pt=[round(v, 2) for v in math_box | tag], **data)
 
 

@@ -42,7 +42,7 @@ def mask_blocks(lines, result):
             closing = re.compile(r"^ {0,3}" + fence[0] + "{" + str(len(fence)) + r",}[ \t]*$", re.M)
             close = closing.search(text, end)
             if not close:
-                result.issue("E101", "代码围栏未闭合，请补齐结束围栏。", line=i)
+                result.issue("E101", "代码围栏未闭合，请补齐结束围栏。", line=i, subtype="unclosed_fence")
             end = close.end() if close else len(text)
         elif match["comment"]:
             close = text.find("-->", end)
@@ -120,7 +120,7 @@ def inspect_source(info, cfg, result, reader):
             for key in ID.findall(group):
                 if key in seen:
                     result.issue("E105", f"重复标识 #{key}，首次定义在第 {seen[key]} 行，重复定义在第 {i} 行。",
-                                 line=i, first_line=seen[key], identifier=key)
+                                 line=i, first_line=seen[key], identifier=key, subtype="duplicate_anchor")
                 else:
                     seen[key] = i
         for key, positions in placeholders.items():

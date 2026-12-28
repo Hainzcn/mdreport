@@ -6,6 +6,12 @@ import time
 from pathlib import Path
 
 
+if __package__:
+    from . import history
+else:
+    import history
+
+
 class BuildError(Exception):
     def __init__(self, code, message):
         super().__init__(message)
@@ -21,7 +27,7 @@ class Result:
         self.features = {}
         self.cache = {}
         self.review = {"status": "not_run" if review else "not_requested",
-                       "overviews": [], "details": [], "flagged_pages": []}
+                       "overviews": [], "details": [], "flagged_pages": [], "recommended_images_to_view": []}
         self.diagnostics = []
         self.log = None
         self.trace = {}
@@ -35,16 +41,31 @@ class Result:
             category = "profile"
         if code in ("I313", "I316") or ("W301" <= code <= "W315" and code not in ("W302", "W304")):
             category = "layout"
+        if code in ("E101", "E105"):
+            location.setdefault("subtype", "invalid_input" if code == "E101" else "invalid_reference")
+        location.setdefault("actionable", severity != "info" or code == "W115")
         self.diagnostics.append(dict(severity=severity, code=code, category=category, message=message, **location))
 
     def start_log(self, output):
         # An old or concurrent run must never supply this run's previews.
         try:
-            parent = output.parent / ".mdreport" / output.stem
+            parent = history.root(output)
+            history.check_root(parent)
             parent.mkdir(parents=True, exist_ok=True)
             self.log = Path(tempfile.mkdtemp(dir=parent, prefix="run-")) / "build.json"
         except OSError as exc:
             self.issue("W304", f"无法创建构建目录，请检查输出目录权限。{exc}")
+
+    def summary(self):
+        items = self.diagnostics
+        counts = {level + "s": sum(d["severity"] == level for d in items)
+                  for level in ("error", "warning", "info")}
+        counts["actionable_warnings"] = sum(d["severity"] == "warning" and d["actionable"] for d in items)
+        counts.update(checks_complete=self.layout.get("checks_complete", False),
+                      missing_images=sum(d.get("subtype") == "missing_image" for d in items),
+                      duplicate_anchors=sum(d.get("subtype") == "duplicate_anchor" for d in items),
+                      unresolved_refs=sum(d.get("subtype") == "unresolved_ref" for d in items))
+        return counts
 
     def finish(self, code, mode="text"):
         status = "ok" if code == 0 else "error"
@@ -52,7 +73,19 @@ class Result:
             status = "partial"
         self.diagnostics.sort(key=lambda d: (d["severity"] != "error", d["severity"] == "info",
                                              d.get("priority", "P1"), d["code"] != "W309"))
-        data = dict(command=self.command, status=status, exit_code=code, diagnostics=self.diagnostics)
+        page_map = self.review.get("page_map", {})
+        for issue in self.diagnostics:
+            page = page_map.get(str(issue.get("page")), {})
+            if page:
+                crop = next((c for c in page["crops"] if c["code"] == issue["code"]
+                             and c["bbox_pt"] == issue.get("bbox_pt")), None)
+                path = crop["path"] if crop else page.get("detail") or page.get("overview")
+                if path:
+                    issue["artifact_path"] = path
+            if issue["actionable"] and ("page" in issue or "line" in issue):
+                issue.setdefault("suggested_fix", issue["message"].rstrip("。").rsplit("。", 1)[-1] + "。")
+        data = dict(schema_version=1, command=self.command, status=status, exit_code=code,
+                    summary=self.summary(), diagnostics=self.diagnostics)
         if self.source:
             data["source"] = self.source
         if self.features:
@@ -65,11 +98,12 @@ class Result:
         if self.log:
             self.trace["elapsed_seconds"] = round(time.monotonic() - self.started, 3)
             try:
-                self.log.write_text(json.dumps(dict(data, trace=self.trace), ensure_ascii=False,
-                                               default=str, indent=2), encoding="utf-8")
+                history.publish(self.log, dict(data, trace=self.trace))
             except OSError as exc:
-                self.log = data["log"] = None
-                self.issue("W304", f"无法写入日志，请检查权限和剩余空间。{exc}")
+                if not self.log.is_file():
+                    self.log = data["log"] = None
+                self.issue("W304", f"无法写入日志或最新指针，请检查权限和剩余空间。{exc}")
+                data["summary"] = self.summary()
         if mode == "json":
             print(json.dumps(data, ensure_ascii=False, default=str))
         else:
@@ -81,6 +115,8 @@ class Result:
             suffix = " WITH WARNINGS" if status == "ok" and any(
                 d["severity"] == "warning" for d in self.diagnostics) else ""
             print(f"{self.command.upper()} {status.upper()}{suffix}")
+            stats = self.summary()
+            print("errors={errors} warnings={warnings} infos={infos} actionable_warnings={actionable_warnings}".format(**stats))
         elif self.source:
             print("文件：{path}　汉字 {characters} 字　标题 {headings} 个　表格 {tables} 个　"
                   "图片 {images} 张　表题 {captions} 个".format(**self.source))

@@ -318,6 +318,17 @@ class Feedback(unittest.TestCase):
             self.assertFalse(page_review._confirmed(retry, 1))
 
     @unittest.skipUnless(pymupdf, "Requires PyMuPDF")
+    def test_small_offset_only_warns_on_gap(self):
+        from src.pagination import _equation_rows
+        for end, expected in [(300, []), (431, ["gap_pt"])]:
+            measured = []
+            lines = [(pymupdf.Rect(503-end,200,end,220),"x=1"), (pymupdf.Rect(434,200,450,220),"(1)")]
+            issues = list(_equation_rows(lines, pymupdf.Rect(50,50,450,550), 1,
+                          {"(1)": dict(label="(1)", split=False)}, measured))
+            self.assertEqual(measured[0]["center_offset_pt"], 1.5)
+            self.assertEqual([k for d in issues for k in d["triggered_by"]], expected)
+
+    @unittest.skipUnless(pymupdf, "Requires PyMuPDF")
     def test_equation_drift_and_collision(self):
         with pymupdf.open() as doc:
             page = doc.new_page(width=500, height=600)
