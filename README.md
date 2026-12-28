@@ -392,4 +392,4 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.5.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.5.1。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
