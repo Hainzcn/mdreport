@@ -72,7 +72,9 @@ python src/mdreport.py build report.md --pdf --review --json  # 交付两种格�
 
 ### 撰写、润色、转换与检查
 
-[技能入口](skill/SKILL.md)提供导出命令和可直接构建的 Markdown 示例。标题、图表和公式的写法见[输入约定](skill/references/syntax.md)与[转义规则](skill/references/escaping.md)。新写或润色正文时参考[中文表达](skill/references/language.md)。仅转换时保留原稿，只需检查时执行 `check`。
+[技能入口](skill/SKILL.md)按任务分流。仅转换时直接构建原稿，仅检查时执行 `check`。局部润色只处理指定范围，按需查[中文表达](skill/references/language.md)。短稿动笔前读一份[写作速查](skill/references/writing-checklist.md)即可，不需要另写提纲或进度文件。
+
+涉及大量分析、绘图或多份报告时，按[分阶段工作流](skill/references/workflow.md)先明确图表用途，再分析和写作。绘图后或上下文压缩后回到正文前，重读速查并核对当前报告的证据。需要跨阶段恢复时优先复用已有项目笔记，必要时在源稿旁用 `.mdreport/work/<源稿主名>.md` 分别记录进度、证据和下一步。工作记录由智能体维护，CLI 不会自动创建、读取或要求它。
 
 下面的[合成样稿](tests/fixtures/writing-valid.md)自带含空格路径的图片、公式和引用。在仓库根目录运行以下命令。安装后将 `src/mdreport.py` 换成技能目录下的 `scripts/mdreport.py`，输入路径换成实际稿件。
 
@@ -440,7 +442,7 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.8.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.8.1。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
 
 ## 许可证
 

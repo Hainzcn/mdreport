@@ -5,14 +5,22 @@ description: 撰写、续写、润色或检查中文 Markdown 报告，按模板
 
 # Markdown 报告撰写与导出
 
-- **新写或续写**时，按[输入约定](references/syntax.md)和[中文表达](references/language.md)生成可直接导出的 UTF-8 Markdown。只需 Markdown 时交付源稿和所用资源。
-- **润色**时，按[中文表达](references/language.md)只改指定正文，保留数据、单位、公式、引用和 Markdown 结构。
-- **仅转换**时，直接构建原稿，保留原文和资源。影响导出的[语法问题](references/syntax.md)另行说明。
-- **仅检查**时，用 `check` 报告位置和原因，不修改原稿或导出文档。
+## 先按任务选入口
+
+- **仅转换**直接 `build`，保留原文和资源。影响导出的语法问题另行说明。
+- **仅检查**用 `check` 报告位置和原因，不改稿、不导出。
+- **局部修改或润色**只处理指定范围，按需查[中文表达](references/language.md)的相关段落，保留事实、限定条件、数据、单位、公式、引用和结构。
+- **新写、续写或大幅重写**在动笔前读[写作速查](references/writing-checklist.md)。只需 Markdown 时交付 UTF-8 源稿和所用资源。
+
+简单任务不建工作记录，短稿直接写。专项文档按需查阅。
+
+**多轮分析、绘图或分批撰写**按[分阶段工作流](references/workflow.md)先定提纲与图表用途，沿用已有项目笔记。
+
+**绘图后、切换报告或上下文压缩后**，核对最新要求、当前源稿和进度（如有，见 `.mdreport/work/<源稿主名>.md`）。回到正文前重读写作速查，只取本节材料。仅剩导出或复核时直接继续。
 
 ## 导出和检查
 
-以下命令在技能目录运行，报告路径换成实际文件的绝对路径。默认在源文件旁生成同名 DOCX，已有同名成品通常会被替换。另存用 `-o "目标路径.docx"`。
+在技能目录运行，替换为报告绝对路径。默认在原稿旁生成同名 DOCX，通常会覆盖已有成品。另存用 `-o "目标路径.docx"`。
 
 ~~~powershell
 python "./scripts/mdreport.py" build "报告.md" --agent
@@ -26,11 +34,11 @@ python "./scripts/mdreport.py" build "报告.md" --pdf --review --preflight --ag
 python "./scripts/mdreport.py" check "报告.docx" --agent
 ~~~
 
-自动化调用用 `--json` 替换 `--agent`。检查 DOCX 时只核对书签和引用。
+自动化用 `--json` 替换 `--agent`，查看 `summary` 和 `review.recommended_images_to_view`。DOCX 仅查书签和引用。
 
 ## 最小示例
 
-首个 `#` 是报告题目。`##`、`###`、`####` 对应 Word 标题一至三级，默认自动编号，标题中无需手写章号。表题单独成段，放在表格上方。以下 Markdown 可直接构建。
+首个 `#` 是题目。`##` 至 `####` 对应 Word 标题一至三级，不手写章号。表题独立成段放在表格上方。下例可直接构建，详见[输入约定](references/syntax.md)。
 
 ~~~markdown
 # 匀速运动测量示例
@@ -77,16 +85,16 @@ $$
 
 默认模板 `default` 使用 11 磅正文、单倍行距和三线表。指定模板用 `--profile 模板名` 或 YAML 路径。用户或样板要求小四、1.5 倍行距时可选 `academic`。仅调整图宽时继承 `default`。导入 DOCX 样板、修改样式见[模板维护](references/templates.md)。
 
-构建自带源文件和 DOCX 结构检查，直接使用随包模板。初次排查环境或缺少依赖时运行 `python "./scripts/mdreport.py" doctor`。可复制推荐命令并替换报告路径。DOCX 需要 Python、PyYAML 和 Pandoc，Windows 导出 PDF 优先使用桌面版 Microsoft Word 和 pywin32，LibreOffice 为可选后备引擎。其他平台使用 LibreOffice。页面预览另需 PyMuPDF。
+构建会检查源稿和 DOCX 结构。环境排查用 `python "./scripts/mdreport.py" doctor`，复制推荐命令后替换路径。DOCX 需 Python、PyYAML 和 Pandoc，预览另需 PyMuPDF。
 
-`build` 和 `pdf` 默认使用 `--renderer auto`。用 `--renderer word` 或 `--renderer libreoffice` 固定引擎，失败时不切换。构建时复用更新目录和页码的 Word 实例导出 PDF，预览读取同一份 PDF。仅用 `--review` 时自动清理临时 PDF。已有文档可用 `python "./scripts/mdreport.py" pdf "报告.docx" --renderer word` 导出。
+PDF 在 Windows 优先用 Word 和 pywin32，失败时回退到 LibreOffice。其他平台用 LibreOffice。`--renderer word` 或 `--renderer libreoffice` 固定引擎。仅用 `--review` 时清理临时 PDF。已有文档用 `python "./scripts/mdreport.py" pdf "报告.docx"` 导出。
 
 ## 核对与交付
 
 - 构建摘要列出公式、图片和表格数量。诊断中的 `line` 指向源文件，`page` 指向渲染页。按编号查[故障排查](references/troubleshooting.md)。允许缩小题目时可用 `--fit-title` 试排，最多缩小 2 磅。
 - 使用 `--toc` 时，`page_cache.toc` 为 `word` 表示 Word 已填充目录。`pending` 表示空域，需在 Word 更新整个目录并保存。PDF 中有目录不能证明 DOCX 目录已填充。
 - `review` 为 `ready` 或 `warnings` 时逐张查看 `preview`，红底页码对应诊断页。用 `review.page_map["2"]` 查第 2 页的总览、整页和局部图，用 `--review-pages 2,4` 额外放大指定页。
-- 重建时用 `--review-against latest --reviewed-pages 1,2`（也可指定上次的 build.json） 指定上次实际看过的页码。仅复用画面和告警均未变且已确认的页面。`page_shift` 列出旧页码到新页码的对应关系，按 `pending_pages` 查看本次待审页。`--review-quality high` 提高总览清晰度。
+- 重建用 `--review-against latest --reviewed-pages 1,2`，只填基准中实际看过的页码。仅复用画面和告警均未变的已确认页。按 `pending_pages` 看待审页，`page_shift` 对照新旧页码。
 - 只交付本次生成的文件。PDF 导出失败时交付 DOCX 并说明原因。未查看预览时说明尚未复核版式。
 
-自动化复核看 `review.recommended_images_to_view` 和 `summary`。清理前用 `clean 报告.md --keep-runs 3 --dry-run` 查看保留原因和预计释放空间，实际清理去掉 `--dry-run`。如构建指定过 `-o`，保持相同输出路径。
+清理前用 `clean 报告.md --keep-runs 3 --dry-run` 预演，保持原 `-o` 路径。实际清理去掉 `--dry-run`。

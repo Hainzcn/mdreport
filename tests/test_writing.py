@@ -68,7 +68,7 @@ class Writing(unittest.TestCase):
         refs = skill / "references"
         expected = {p.name: digest(p) for p in (ROOT / "skill/references").glob("*.md")}
         self.assertEqual({p.name: digest(p) for p in refs.glob("*.md")}, expected)
-        self.assertTrue({"language.md", "escaping.md"} <= expected.keys())
+        self.assertTrue({"language.md", "escaping.md", "workflow.md", "writing-checklist.md"} <= expected.keys())
         self.assertFalse({"writing.md", "report-types.md", "humanizer-license.md"} & expected.keys())
         self.assertEqual((skill / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
         license_path = Path("licenses/Humanizer-zh.txt")
@@ -97,6 +97,50 @@ class Writing(unittest.TestCase):
         self.assertEqual(count, 3)
         self.assertEqual(sum(f.startswith("REF ") and r"\h" in f for f in fields), 3)
         self.assertFalse(json.loads(self.run_cli("check", data["docx"], "--json"))["diagnostics"])
+
+    def test_packaged_writing_checklist(self):
+        with ZipFile(ROOT / "dist/mdreport.zip") as z:
+            z.extractall(self.work)
+        skill = self.work / "mdreport"
+        self.entry = skill / "scripts/mdreport.py"
+        entry = (skill / "SKILL.md").read_text(encoding="utf8")
+        refs = skill / "references"
+        workflow = (refs / "workflow.md").read_text(encoding="utf8")
+        for name in ("workflow.md", "writing-checklist.md"):
+            self.assertIn(f"](references/{name})", entry)
+        self.assertIn("](writing-checklist.md)", workflow)
+        guide = (refs / "writing-checklist.md").read_text(encoding="utf8")
+        self.md.write_text(guide.split("~~~markdown\n", 1)[1].split("~~~", 1)[0], encoding="utf8")
+        shutil.copytree(FIXTURES / "图片", self.work / "图片")
+        self.assertFalse(self.inspect(*FLAGS)["diagnostics"])
+        self.assertFalse((self.work / ".mdreport").exists())
+        data = self.inspect(*FLAGS, command="build")
+        self.assertFalse(data["diagnostics"])
+        self.assertEqual(data["counts"], dict(equations=1, figures=1, tables=1))
+        doc = document(data["docx"])
+        result = "".join(t.text or "" for t in doc.iter(W+"t"))
+        self.assertIn("如图 1 所示，输入和输出的模拟读数见表 1。由式(1)算得增益为 2。", result)
+        _, fields, missing = references(doc)
+        self.assertFalse(missing)
+        self.assertEqual(sum(f.startswith("REF ") for f in fields), 3)
+        self.assertFalse((self.work / ".mdreport/work").exists())
+
+    def test_project_notes_are_optional_and_isolated(self):
+        self.md.write_text("# 短稿\n\n正文。", encoding="utf8")
+        first = self.inspect(command="build")
+        notes = self.work / ".mdreport/work"
+        self.assertFalse(notes.exists())
+        notes.mkdir()
+        records = {notes / name: value for name, value in
+                   (("原稿.md", "进度　待复核"), ("另一份.md", "进度　待绘图"))}
+        for path, value in records.items():
+            path.write_text(value, encoding="utf8")
+        data = self.inspect(command="build")
+        self.assertFalse(data["diagnostics"])
+        self.assertNotIn("进度", "".join(document(data["docx"]).itertext()))
+        result = json.loads(self.run_cli("clean", self.md, "-o", data["docx"], "--keep-runs", "0", "--json"))
+        self.assertIn(str(Path(first["log"]).parent), result["deleted"])
+        self.assertEqual({p: p.read_text(encoding="utf8") for p in notes.iterdir()}, records)
 
     def test_language_guide_keeps_examples_and_technical_terms(self):
         guide = (ROOT / "skill/references/language.md").read_text(encoding="utf8")
