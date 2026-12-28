@@ -1,4 +1,7 @@
 """Match rendered PDF geometry against DOCX headings, captions and page margins."""
+from collections import Counter, defaultdict
+from bisect import bisect_right
+from itertools import accumulate
 import math
 import re
 import unicodedata
@@ -129,33 +132,78 @@ def _locate(excess, lines, layout):
         excess["line"] = matches.pop()
 
 
+ORPHAN = re.compile(r"[\u3400-\u9fff][,.:;!?、。，：；？！）)》」”]?")
+KINDS = dict(title="题目", heading="章节标题", figure_caption="图题", table_caption="表题", info="首页信息行")
+
+
+def _wrapped(lines, key):
+    """Require a complete semantic match and a physical baseline change."""
+    if len(key) < 2 or ORPHAN.fullmatch(key):
+        return
+    for i, (last, text) in enumerate(lines):
+        suffix = _key(text)
+        if not i or not ORPHAN.fullmatch(suffix) or not key.endswith(suffix):
+            continue
+        box = pymupdf.Rect(last)
+        for j in range(i-1, -1, -1):
+            prev, part = lines[j]
+            if prev.y1 + 1.8 * max(prev.height, last.height) < box.y0:
+                break
+            if j == i-1 and last.y0 < prev.y0 + prev.height * .55:
+                break
+            box |= prev
+            suffix = _key(part) + suffix
+            if suffix == key:
+                yield i, box
+                break
+            if not key.endswith(suffix):
+                break
+
+
+def _orphans(page, lines, objects):
+    if not objects:
+        return
+    tails = {_key(t) for _, t in lines if ORPHAN.fullmatch(_key(t))}
+    if not tails:
+        return
+    for obj in objects:
+        kind, label = obj["kind"], obj["text"]
+        if kind in ("title", "info") and page.number:
+            continue
+        key = _key(label)
+        if not (key[-1:] in tails or key[-2:] in tails):
+            continue
+        hits = list(_wrapped(lines, key))
+        if len(hits) != 1:
+            continue
+        i, box = hits[0]
+        hint = {}
+        if kind == "title" and not obj.get("manual"):
+            hint = title_suggestion(page, lines, label) or {}
+        yield dict(page=page.number+1, code="W311", object_type=kind, label=label,
+                   segment=obj.get("segment", 1), bbox_pt=[round(v, 1) for v in box],
+                   message=f"{KINDS[kind]}“{label}”自然折行后末行仅剩“{lines[i][1]}”，请核对换行。",
+                   suggested_fix="检查局部图，必要时缩短文字或调整断行。", **hint)
+
+
 def title_suggestion(page, lines, title):
     """Match the actual complete title, never an unrelated one-character line."""
     key = _key(title)
-    if len(key) < 2:
-        return None
-    for i, (_, text) in enumerate(lines):
-        if not i or not re.fullmatch(r"[\u3400-\u9fff]", _key(text)):
-            continue
-        suffix = _key(text)
-        for j in range(i-1, -1, -1):
-            suffix = _key(lines[j][1]) + suffix
-            if suffix == key:
-                # Read the actual font of the isolated glyph, including inherited styles.
-                box = lines[i][0] * page.derotation_matrix
-                blocks = page.get_text("dict", clip=box + (-1, -1, 1, 1),
-                                       flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)["blocks"]
-                size = next((round(s["size"] * 2) / 2 for b in blocks for line in b.get("lines", [])
-                             for s in line["spans"] if _key(s["text"]) == _key(text)), None)
-                hint = {}
-                if size and size > 1:
-                    width = lines[i-1][0].width
-                    target = max(1, size - 2, math.floor(2 * size * width / (width + box.width)) / 2)
-                    hint.update(current_pt=size, suggested_pt=target,
-                                suggested_yaml=f"styles:\n  title_size_pt: {target:g}")
-                return hint
-            if not key.endswith(suffix):
-                break
+    for i, _ in _wrapped(lines, key):
+        text = lines[i][1]
+        # Read the actual font of the isolated glyph, including inherited styles.
+        box = lines[i][0] * page.derotation_matrix
+        blocks = page.get_text("dict", clip=box + (-1, -1, 1, 1),
+                               flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)["blocks"]
+        size = next((round(s["size"] * 2) / 2 for b in blocks for line in b.get("lines", [])
+                     for s in line["spans"] if _key(s["text"]) == _key(text)), None)
+        hint = {}
+        if size and size > 1:
+            width = lines[i-1][0].width
+            target = max(1, size - 2, math.floor(2 * size * width / (width + box.width)) / 2)
+            hint.update(current_pt=size, suggested_pt=target,
+                        suggested_yaml=f"styles:\n  title_size_pt: {target:g}")
+        return hint
     return None
 
 
@@ -276,6 +324,107 @@ def _equation_rows(lines, body, page, pending, measurements):
                        bbox_pt=[round(v, 2) for v in math_box | tag], **data)
 
 
+def _table_evidence(layout, pages):
+    """Locate rows by complete cell content, column geometry and independent neighbours."""
+    tables = layout.get("tables", [])
+    occurrences = Counter(tuple(map(_key, row)) for table in tables for row in table["rows"][1:])
+    risks = defaultdict(list)
+    for issue in layout.get("diagnostics", []):
+        if issue["code"] == "W317":
+            risks[issue["table"], issue["row"]].append(issue)
+    for table in tables:
+        number = table["number"]
+        rows = [tuple(map(_key, row)) for row in table["rows"]]
+        if len(rows) < 2 or not all(rows[0]):
+            continue
+        bounds = list(accumulate(w/20 for w in table["widths"]))
+        positions = defaultdict(list)
+        headers = set()
+        # An uninterrupted column is the vertical reference for any wrapped cell.
+        index = defaultdict(list)
+        for i, row in enumerate(rows):
+            if i and occurrences[row] != 1:
+                continue
+            for col, text in enumerate(row):
+                if text:
+                    index[col, text].append(i)
+        for page, (body, lines) in pages.items():
+            if bounds[-1] > body.width + 4:
+                continue
+            columns = defaultdict(list)
+            anchors = defaultdict(list)
+            for box, text in lines:
+                col = bisect_right(bounds, (box.x0 + box.x1)/2 - body.x0)
+                if col >= len(bounds) or box.x0 < body.x0 + (bounds[col-1] if col else 0) - 5:
+                    continue
+                if box.x1 > body.x0 + bounds[col] + 5:
+                    continue
+                key = _key(text)
+                columns[col].append((box, key))
+                possible = index.get((col, key), ())
+                if len(possible) == 1:
+                    anchors[possible[0]].append(box)
+            for i, hits in anchors.items():
+                row = rows[i]
+                bands = []
+                for box in hits:
+                    y = (box.y0 + box.y1)/2
+                    if any(abs(y-c) < 5 for c in bands):
+                        continue
+                    bands.append(y)
+                    matched, fragments = {}, {}
+                    for j, value in enumerate(row):
+                        if not value:
+                            continue
+                        items = columns[j]
+                        for k, (r, part) in enumerate(items):
+                            if abs((r.y0 + r.y1)/2-y) > max(4, r.height*.8):
+                                continue
+                            if part == value:
+                                matched[j] = r
+                                break
+                            if k+1 < len(items) and value.startswith(part):
+                                end, tail = items[k+1]
+                                if (part+tail == value and (ORPHAN.fullmatch(tail) or tail in (")", "】", "》"))
+                                        and r.height*.55 < end.y0-r.y0 < r.height*2):
+                                    fragments[j] = matched[j] = r | end
+                                    break
+                    if len(matched) < 2 or len(matched) < sum(bool(v) for v in row):
+                        continue
+                    if not i:
+                        headers.add(page)
+                    else:
+                        rect = pymupdf.Rect(box)
+                        for other in matched.values():
+                            rect |= other
+                        placements = positions[i]
+                        if not placements or placements[-1][:2] != (page, rect):
+                            placements.append((page, rect, fragments, matched))
+        resolved = {i: hits[0] for i, hits in positions.items() if len(hits) == 1}
+        for i, (page, rect, fragments, matched) in resolved.items():
+            if page not in headers and not any(j in resolved for j in (i-1,i+1)):
+                continue
+            for risk in risks[number, i+1]:
+                region = matched.get(risk["column"]-1)
+                if region:
+                    yield dict(risk, page=page, bbox_pt=[round(v, 1) for v in region])
+            for col, region in fragments.items():
+                yield dict(code="W318", page=page, table=number, row=i+1, column=col+1,
+                           bbox_pt=[round(v,1) for v in region],
+                           message=f"表 {number} 第 {i+1} 行第 {col+1} 列末行疑似残片，请核对单元格折行。")
+            if (page not in headers and i-1 in resolved and resolved[i-1][0] == page-1
+                    and any(n < page for n in headers)
+                    and ((i+1 in resolved and resolved[i+1][0] == page)
+                         or (i == len(rows)-1 and i-2 in resolved and resolved[i-2][0] == page-1))):
+                body, lines = pages[page]
+                # Any intervening text could be a wrapped or poorly extracted header.
+                if rect.y0 > body.y0 + 80 or any(b.y1 < rect.y0-2 for b, _ in lines):
+                    continue
+                yield dict(code="W319", table=number, row=i+1, page=page, related_page=page-1,
+                           bbox_pt=[round(v,1) for v in rect],
+                           message=f"表 {number} 从第 {i+1} 行续排，本页疑似缺少表头，请对照前页。")
+
+
 def inspect_pages(doc, layout):
     """Return independent findings; a split pair refers to both affected pages."""
     def labels(key):
@@ -290,12 +439,17 @@ def inspect_pages(doc, layout):
     issues = []
     previous_images = []
     previous_lines = []
-    formula_pages = {}
+    formula_pages, table_pages = {}, {}
     pending = {item["label"]: item for item in layout.get("equations", [])}
     measurements = []
     if pending:
         layout["equation_measurements"] = measurements
-    title = layout.get("report_title", "")
+    objects = list(layout.get("paragraphs", []))
+    if not objects:
+        if layout.get("report_title"):
+            objects.append(dict(kind="title", text=layout["report_title"]))
+        for kind, names in (("heading", headings), ("figure_caption", captions), ("table_caption", tables)):
+            objects.extend(dict(kind=kind, text=text) for text in names.values())
     for page in doc:
         n = page.number + 1
         body = _body(page, layout)
@@ -305,10 +459,9 @@ def inspect_pages(doc, layout):
             issues.extend(_equation_rows(rows, body, n, pending, measurements))
         if layout.get("formula_anchors"):
             formula_pages[n] = lines
-        if title and (hint := title_suggestion(page, lines, title)) is not None:
-            issues.append(dict(page=n, code="W311", label=title, **hint,
-                               message=f"题目“{title}”末行只有一个汉字，请检查换行或调整 styles.title_size_pt。"))
-            title = ""
+        if layout.get("tables"):
+            table_pages[n] = body, lines
+        issues.extend(_orphans(page, lines, objects))
         warning = _ink_warning(page, body, len(doc))
         if warning:
             item = dict(page=n, code=warning[0], message=warning[1])
@@ -349,4 +502,5 @@ def inspect_pages(doc, layout):
                     issues.append(dict(page=n, related_page=n-1, code="W305", message=msg, label=name))
         previous_images, previous_lines = pictures, lines
     issues.extend(_formula_pages(layout, formula_pages))
+    issues.extend(_table_evidence(layout, table_pages))
     return sorted(issues, key=lambda item: (item.get("priority", "P1"), item["code"] != "W309"))

@@ -160,6 +160,16 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 
 `review.page_map["18"]` 直接定位第 18 页所在总览和高清图，附未加标记页面的像素 SHA-256 及告警摘要。用 `--review-against 上次的build.json` 对照同一源文件，`changed_pages` 包含画面或警告变化的页，`removed_pages` 列出移除页。`--reviewed-pages 1,3` 表示已实际查看基准的第 1、3 页。只有已确认、画面和警告均相同的页面才计入 `reused_pages`。其余页面列在 `pending_pages`。未确认的页面即使没变也需复核。只有确实看过全部基准页才用 `all`。
 
+### 跨页比较
+
+先核对同一页码的完整画面与告警，再查找唯一、顺序一致的移页。跨页复用仍需旧页已确认、相关页一起平移、裁剪证据可用。只消除诊断中的页码平移，位置、偏差和净间距仍须相同。页脚页码也计入画面。插删页时重复画面、顺序冲突、仅文字相同的换图或缺少证据都会保留待审。旧日志沿用同页校验，缺少相对诊断摘要时仅在无告警时尝试跨页复用。
+
+`review.page_shift` 用旧页码字符串映射新页码，例如 `{"2":3,"3":4}`。`removed_pages` 使用旧页码。`new_pages`、`changed_pages`、`reused_pages` 和 `pending_pages` 使用新页码。新增、移除根据可靠匹配之间的页数差推算，混合重排时无法唯一确定插删位置。最终以 `pending_pages` 和 `recommended_images_to_view` 为准。
+
+### 标题和表格诊断
+
+`--review` 的 W311 检查题目、各级标题、图表题注与可识别的首页信息行。手动断行后仅检查各段内部的自然折行。`--fit-title` 不缩小显式字号或手动断行的题目，也不修改章节标题和题注。表格给短公式与括号说明预留同排空间，W317 表示同排空间不足，W310 表示公式本身过宽。能根据列宽和唯一行内容定位时才报告单元格末行残片 W318 和续页疑似缺表头 W319。复杂公式、合并单元格、重复数据和 PDF 文字提取异常都可能漏检。
+
 ### 最近预览与清理
 
 ~~~powershell
@@ -430,7 +440,7 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.7.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.8.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
 
 ## 许可证
 

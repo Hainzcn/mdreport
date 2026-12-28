@@ -39,7 +39,7 @@ class Result:
         category = {"1": "source", "2": "profile", "4": "render"}.get(code[1:2], "build")
         if code == "I117":
             category = "profile"
-        if code in ("I313", "I316") or ("W301" <= code <= "W315" and code not in ("W302", "W304")):
+        if code in ("I313", "I316", "W317", "W318", "W319") or ("W301" <= code <= "W315" and code not in ("W302", "W304")):
             category = "layout"
         if code in ("E101", "E105"):
             location.setdefault("subtype", "invalid_input" if code == "E101" else "invalid_reference")
@@ -149,6 +149,8 @@ class Result:
         if "previous_review" in self.layout and "pending_pages" in self.review:
             print("changed: {} | reused: {} | pending: {} | removed: {}".format(
                 self.review["changed_pages"], len(reused), self.review["pending_pages"], self.review["removed_pages"]))
+            if self.review.get("page_shift") or self.review.get("new_pages"):
+                print("new: {} | page_shift: {}".format(self.review["new_pages"], self.review["page_shift"]))
         context = set(self.review.get("context_pages", []))
         for item in self.review["overviews"]:
             if all(n in reused - context for n in range(item["first_page"], item["last_page"] + 1)):
@@ -163,7 +165,7 @@ class Result:
         hidden = 0
         for issue in self.diagnostics:
             if agent and issue.get("page") in reused and issue["code"] in (
-                    "W301", "W303", "W305", "W306", "W307", "W308", "W309", "W310", "W311", "W314"):
+                    "W301", "W303", "W305", "W306", "W307", "W308", "W309", "W310", "W311", "W314", "W317", "W318", "W319"):
                 continue
             if agent and self.log and issue["code"] in ("W101", "E101"):
                 key = issue["code"]

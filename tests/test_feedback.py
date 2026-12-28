@@ -365,7 +365,7 @@ class Feedback(unittest.TestCase):
             self.assertEqual(hint["suggested_yaml"], "styles:\n  title_size_pt: 20")
             self.assertEqual(issues[-1]["severity"], "info")
             self.assertEqual(report["context_pages"], [1])
-            self.assertEqual(details[0]["crops"], [])
+            self.assertEqual([c["code"] for c in details[0]["crops"]], ["W311"])
             self.assertTrue(Path(details[0]["path"]).is_file())
             p = doc[0]
             p.insert_text((200,300), "longformula")

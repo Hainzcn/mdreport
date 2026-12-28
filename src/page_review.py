@@ -2,7 +2,9 @@
 import hashlib
 import json
 import math
+import re
 import time
+from collections import Counter
 from pathlib import Path
 
 import pymupdf
@@ -115,7 +117,7 @@ def _crop(page, issue, target):
         return None
     # Keep nearby baselines and space outside the relevant margin. Show the
     # full table row and adjacent rows for a matched formula.
-    if issue["code"] in ("W310", "W314"):
+    if issue["code"] in ("W310", "W314", "W317", "W318", "W319"):
         clip = pymupdf.Rect(0, box.y0 - 85, paper.width, box.y1 + 85) & paper
     else:
         clip = (visible + (-68, -60, 68, 60)) & paper
@@ -221,13 +223,11 @@ def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
                 record["crops"].append(crop)
             else:
                 record["crop_fallback"] = True
-                if record["reviewed"]:
-                    report["reused_pages"].remove(n)
-                    report["pending_pages"].append(n)
-                    record["reviewed"] = False
         details.append(dict(page=n, path=str(target), codes=flagged.get(n, []),
                             crops=record["crops"], pixels=pixels))
-    report["pending_pages"].sort()
+    if any(row.get("crop_fallback") for row in pages.values()):
+        # Re-evaluate linked pairs with the final evidence, without rasterizing again.
+        report = _classify(pages, layout)
     pending = set(report["pending_pages"])
     context = {d["context_page"] for d in issues if d["page"] in pending and "context_page" in d}
     report["context_pages"] = sorted(context)
@@ -247,29 +247,122 @@ def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
     return overviews, details, issues
 
 
+def _signature(issues):
+    return hashlib.sha256(json.dumps(issues, sort_keys=True).encode()).hexdigest()
+
+
+def _relative(issues, n):
+    """Translate page references only. Coordinates, content and measurements stay exact."""
+    items, neighbours = [], set()
+    for issue in issues:
+        item = issue.copy()
+        for key in ("page", "related_page", "context_page"):
+            if key in item:
+                item[key] -= n
+                if item[key]:
+                    neighbours.add(item[key])
+        if item["code"] in ("W305", "W301") and "message" in item:
+            item["message"] = re.sub(r"第 (\d+)(?:、(\d+))? 页",
+                lambda m: "第 " + "、".join(str(int(k)-n) for k in m.groups() if k) + " 页", item["message"])
+        items.append(item)
+    return _signature(items), sorted(neighbours)
+
+
+def _match_pages(old, pages, layout):
+    """Anchor same-page matches, then accept only unique, non-crossing moves."""
+    old_counts = Counter(row["sha256"] for row in old.values())
+    new_counts = Counter(row["sha256"] for row in pages.values())
+    unique = {row["sha256"]: int(key) for key, row in old.items()
+              if old_counts[row["sha256"]] == new_counts[row["sha256"]] == 1}
+    fixed, candidates = {}, {}
+    for key, row in pages.items():
+        n = int(key)
+        before = old.get(key, {})
+        digest = row["sha256"]
+        if len(old) != len(pages) and digest not in unique:
+            continue
+        if before.get("sha256") == digest and before["warnings_sha256"] == row["warnings_sha256"]:
+            fixed[n] = n
+        elif digest in unique:
+            i = unique[digest]
+            if i != n:
+                candidates[n] = i
+    # Reject both sides of any inversion, including crossings with fixed pages.
+    pairs = sorted({**fixed, **candidates}.items())
+    high, low = 0, len(old) + 1
+    for n, i in pairs:
+        if i <= high:
+            candidates.pop(n, None)
+        high = max(high, i)
+    for n, i in reversed(pairs):
+        if i >= low:
+            candidates.pop(n, None)
+        low = min(low, i)
+    matches = dict(fixed)
+    for n, i in candidates.items():
+        previous, row = old[str(i)], pages[str(n)]
+        signature = previous.get("relative_warnings_sha256", previous["warnings_sha256"])
+        if previous.get("related_offsets", []) != row["related_offsets"]:
+            continue
+        if (signature == row["relative_warnings_sha256"] and not row.get("crop_fallback")
+                and _confirmed(layout, i)):
+            matches[n] = i
+    # Never reuse a split pair if only one side survived the shift.
+    while True:
+        rejected = {n for n, i in matches.items() if n != i and any(
+            matches.get(n + offset) != i + offset for offset in pages[str(n)]["related_offsets"])}
+        if not rejected:
+            break
+        for n in rejected:
+            del matches[n]
+    return matches
+
+
+def _unpaired(matches, old_count, count):
+    """Pair edited pages inside each gap; only excess pages are additions/removals."""
+    added, removed = [], []
+    last_n = last_i = 0
+    for n, i in sorted(matches.items()) + [(count+1, old_count+1)]:
+        common = min(n-last_n, i-last_i) - 1
+        added.extend(range(last_n+common+1, n))
+        removed.extend(range(last_i+common+1, i))
+        last_n, last_i = n, i
+    return added, removed
+
+
 def index_pages(doc, overviews, details, issues, layout):
     """Diff one-based pages, independently of the current contact sheet layout."""
-    old = layout.get("previous_review", {})
     sheets = {n: group["path"] for group in overviews
               for n in range(group["first_page"], group["last_page"] + 1)}
     zooms = {item["page"]: item for item in details}
-    pages, changed, reused, pending = {}, [], [], []
+    pages = {}
     for n, page in enumerate(doc, 1):
         pix = page.get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5), alpha=False)
         digest = hashlib.sha256(f"{pix.width}x{pix.height}:".encode())
         digest.update(pix.samples_mv)
         warnings = [d for d in issues if n in (d["page"], d.get("related_page"))]
-        signature = hashlib.sha256(json.dumps(warnings, sort_keys=True).encode()).hexdigest()
-        before = old.get(str(n), {})
-        same = before.get("sha256") == digest.hexdigest() and before.get("warnings_sha256") == signature
-        if not same:
-            changed.append(n)
-        reuse = same and _confirmed(layout, n)
-        (reused if reuse else pending).append(n)
+        relative, offsets = _relative(warnings, n)
         detail = zooms.get(n, {})
         pages[str(n)] = dict(overview=sheets.get(n), detail=detail.get("path"), sha256=digest.hexdigest(),
-                             crops=detail.get("crops", []), warnings_sha256=signature,
-                             codes=[d["code"] for d in warnings], reviewed=reuse)
-    removed = sorted(int(key) for key in old if key not in pages)
+                             crops=detail.get("crops", []), warnings_sha256=_signature(warnings),
+                             relative_warnings_sha256=relative, related_offsets=offsets,
+                             codes=[d["code"] for d in warnings], reviewed=False)
+    return _classify(pages, layout)
+
+
+def _classify(pages, layout):
+    old = layout.get("previous_review", {})
+    matches = _match_pages(old, pages, layout)
+    changed, reused, pending, shifts = [], [], [], {}
+    for key, row in pages.items():
+        n = int(key)
+        i = matches.get(n)
+        if i is None:
+            changed.append(n)
+        elif n != i:
+            shifts[str(i)] = n
+        row["reviewed"] = i is not None and not row.get("crop_fallback") and _confirmed(layout, i)
+        (reused if row["reviewed"] else pending).append(n)
+    added, removed = _unpaired(matches, len(old), len(pages))
     return dict(page_map=pages, changed_pages=changed, removed_pages=removed, reused_pages=reused,
-                pending_pages=pending)
+                pending_pages=pending, page_shift=shifts, new_pages=added)

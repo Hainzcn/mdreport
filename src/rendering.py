@@ -110,7 +110,7 @@ def _inspect(result, pdf, page_review, requested):
                         warnings.append(dict(code="W315", label=item["label"],
                                              message=f"未能独立定位公式 {item['label']} 与编号，请检查换行及间距。"))
             for issue in warnings:
-                if issue["code"] == "W310":
+                if issue["code"] in ("W310", "W317"):
                     # Enrich the original pre-render diagnostic, preserving its source line.
                     for d in result.diagnostics:
                         if all(d.get(k) == issue[k] for k in ("code", "table", "row", "column")):

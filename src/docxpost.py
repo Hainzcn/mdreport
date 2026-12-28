@@ -195,6 +195,27 @@ def add_jc_center(p: str) -> str:
 T_RE = re.compile(r"<w:t(?:\s[^>]*)?>(.*?)</w:t>", re.S)
 
 
+def visible_text(p):
+    """Include math glyphs for PDF matching without changing prose-only recognition."""
+    return html.unescape("".join(re.findall(r'<[wm]:t(?:\s[^>]*)?>(.*?)</[wm]:t>', p))).strip()
+
+
+def remember(layout, kind, xml, label=None):
+    """Keep manual line boundaries separate from wraps introduced by the renderer."""
+    segments = [visible_text(s) for s in re.split(r"<w:br\b[^>]*/>", xml)]
+    if kind == "heading" and len(segments) == 1 and re.fullmatch(r"[\u3400-\u9fff][。，？！]?", segments[0]):
+        return
+    if len(segments) == 1 and label:
+        segments = [label]
+    elif label:
+        bare = "".join(segments)
+        if bare and label.endswith(bare):
+            segments[0] = label[:-len(bare)] + segments[0]
+    for i, text in enumerate(segments):
+        if text:
+            layout["paragraphs"].append(dict(kind=kind, text=text, segment=i+1, manual=len(segments) > 1))
+
+
 def para_text(p: str) -> str:
     return html.unescape("".join(T_RE.findall(p))).strip()
 
@@ -398,16 +419,42 @@ def math_width(omml):
     return width(root)
 
 
-def fit_formulas(rows, widths, cfg, layout, number):
+def mixed_width(cell):
+    """Prefer keeping short math + text labels together, respecting hard breaks."""
+    if "<m:oMath>" not in cell:
+        return 0
+    best = 0
+    for line in re.split(r"<w:br\b[^>]*/>|</w:p>", cell):
+        maths = re.findall(r"<m:oMath>.*?</m:oMath>", line, re.S)
+        text = para_text(line)
+        if not maths or (not text and len(maths) == 1):
+            continue
+        # Long explanatory prose may wrap. Never reserve an entire paragraph.
+        if display_columns(text) <= 16:
+            best = max(best, shape_cell(text)[0] + 40 + math.ceil(sum(math_width(f) for f in maths)*240))
+    return best
+
+
+def fit_formulas(rows, widths, cfg, layout, number, rows_text):
     if not widths:
         return
     total = sum(widths)
     minimum = [min(700, w) for w in widths]
+    for row in rows_text:
+        for col, text in enumerate(row):
+            ideal, token = shape_cell(text)
+            minimum[col] = max(minimum[col], min(widths[col], ideal if ideal <= 2000 else token))
+    preferred = minimum.copy()
+    mixed = []
     positions = layout.get("table_lines", [])
     first = positions[number - 1] if number <= len(positions) else None
     formulas = []
     for row_idx, (_, _, row) in enumerate(rows, 1):
         for col, cell in enumerate(re.findall(r"<w:tc>.*?</w:tc>", row, re.S)):
+            joint = mixed_width(cell)
+            if joint:
+                preferred[col] = max(preferred[col], joint)
+                mixed.append((row_idx, col, joint))
             for formula in re.findall(r"<m:oMath>.*?</m:oMath>", cell, re.S):
                 need = math.ceil(math_width(formula) * 240) + 300
                 minimum[col] = max(minimum[col], need)
@@ -416,12 +463,26 @@ def fit_formulas(rows, widths, cfg, layout, number):
                 formulas.append((row_idx, col, need, line, text))
     if not formulas:
         return
+    preferred = [max(a, b) for a, b in zip(preferred, minimum)]
+    if sum(preferred) <= total:
+        minimum = preferred
     if cfg.get("auto_width", True) and sum(minimum) <= total:
         # Fund narrow formula cells from text columns that can wrap naturally.
         spare = [max(w - m, 0) for w, m in zip(widths, minimum)]
         factor = (total - sum(minimum)) / max(1, sum(spare))
         widths[:] = [m + int(d * factor) for m, d in zip(minimum, spare)]
         widths[spare.index(max(spare))] += total - sum(widths)
+    overwide = {(i, j) for i, j, w, _, _ in formulas if w > widths[j]}
+    for row, col, need in mixed:
+        if need <= widths[col] or (row, col) in overwide:
+            continue
+        item = dict(table=number, row=row, column=col+1,
+                    required_pt=round(need/20, 1), allocated_pt=round(widths[col]/20, 1))
+        if first:
+            item["line"] = first + row - 1 + (row > 1)
+        layout.setdefault("diagnostics", []).append(dict(code="W317", priority="P1", **item,
+            message=f"表 {number} 第 {row} 行第 {col+1} 列短公式与说明同排预计需 {need/20:.1f} pt，"
+                    f"列宽 {widths[col]/20:.1f} pt。请核对换行或将单位、说明分列。"))
     for row, col, need, line, text in formulas:
         item = dict(table=number, row=row, column=col+1, required_pt=round(need/20, 1),
                     allocated_pt=round(widths[col]/20, 1))
@@ -462,7 +523,12 @@ def process_table(tbl: str, book: StyleBook, cfg: dict, stats: dict, layout) -> 
     widths = column_widths(rows_text, total) if cfg.get("auto_width", True) else []
     measured = widths or [int(n) for n in re.findall(r'<w:gridCol w:w="(\d+)"', tbl)]
     if len(measured) == max(map(len, rows_text), default=0):
-        fit_formulas(rows, measured, cfg, layout, stats["tables"] + 1)
+        number = stats["tables"] + 1
+        fit_formulas(rows, measured, cfg, layout, number, rows_text)
+        if len(measured) >= 2 and all(len(r) == len(measured) for r in rows_text):
+            layout.setdefault("tables", []).append(dict(number=number, widths=measured.copy(),
+                rows=[[visible_text(c) for c in re.findall(r"<w:tc>.*?</w:tc>", row, re.S)]
+                      for _, _, row in rows]))
 
     # A row with more text than a page must be allowed to split. A short
     # table by row count can also be far too tall to chain together.
@@ -687,7 +753,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
     cfg = dict(cfg)
     if layout is None:
         layout = {}
-    layout.update(headings=[], captions=[], table_captions=[])
+    layout.update(headings=[], captions=[], table_captions=[], paragraphs=[], tables=[])
     path_in, path_out = Path(path_in), Path(path_out)
     with zipfile.ZipFile(path_in) as z:
         parts = {n: z.read(n) for n in z.namelist()}
@@ -796,6 +862,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
             if (level == 1 and not seen_title and title_id and cfg.get("title_from_first_h1", True)
                     and not (layout.get("citation_args") and 'w:name="_bibliography"' in p)):
                 p = set_pstyle(heading_numbers.FLAG.sub("", p), title_id)
+                remember(layout, "title", p)
                 if "<w:br" in p:
                     p = add_jc_center(p)
                 else:
@@ -823,6 +890,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
                     p = insert_pPr(p, f'<w:outlineLvl w:val="{new_level - 1}" />')
                 stats["headings"] += 1
                 layout["headings"].append(label)
+                remember(layout, "heading", p, label)
                 if new_level <= toc_depth:
                     anchor = re.search(r'<w:bookmarkStart\b[^>]*w:name="([^"]+)"', p)
                     if not anchor:
@@ -843,6 +911,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
             p = add_jc_center(p) if cfg.get("center_figures", True) else p
             p = fields.caption(p, idx, True)
             layout["captions"].append(para_text(p))
+            remember(layout, "figure_caption", p)
             stats["figure_captions"] += 1
             out_blocks.append((s, e, "p", p))
             continue
@@ -891,6 +960,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
             cap_xml = fields.caption(cap_xml, idx, False)
             text = para_text(cap_xml)
             layout["table_captions"].append(text)
+            remember(layout, "table_caption", cap_xml)
             table_number = stats["tables"] + (nxt_kind == "tbl")
             layout.setdefault("table_labels", {})[table_number] = text
             if prev_kind == "tbl" and nxt_kind != "tbl":
@@ -915,6 +985,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
             if size:
                 p = set_run_size(p, int(size))
             stats["info_lines"] += 1
+            remember(layout, "info", p)
             if idx == toc_after + 1:
                 toc_after = idx
             out_blocks.append((s, e, "p", p))
