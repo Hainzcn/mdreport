@@ -247,14 +247,14 @@ def _word_job(path, layout, pdf):
             app.Quit(0)
 
 
-def run_word(path, layout=None, pdf=None):
+def run_word(path, layout=None, pdf=None, timeout=240):
     if not _safe_for_word(path):
         raise ValueError("含外部资源或不支持的域，已跳过 Word 自动化")
     keys = ("page_targets", "uncached_xml", "toc", "toc_styles", "toc_depth", "toc_field")
     fields = {k: layout[k] for k in keys if k in layout} if layout else {}
     proc = subprocess.run([sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve()), str(path)],
                           input=json.dumps([fields, str(pdf) if pdf else None]).encode(),
-                          capture_output=True, timeout=240, creationflags=subprocess.CREATE_NO_WINDOW)
+                          capture_output=True, timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW)
     if proc.returncode:
         raise RuntimeError(proc.stderr.decode("utf-8", "replace").strip()[-500:])
     return json.loads(proc.stdout)
@@ -275,7 +275,7 @@ def prepare(path, result):
     if toc:
         result.cache["toc"] = "compatibility" if mode == "libreoffice" else "pending"
     result.layout.update(page_targets=targets, uncached_xml=_signature(xml))
-    if mode in ("word", "auto") and word_available():
+    if mode in ("word", "auto") and result.layout.get("renderer") != "libreoffice" and word_available():
         try:
             pdf = result.layout.get("word_pdf")
             info = run_word(path, result.layout, pdf)
@@ -291,7 +291,7 @@ def prepare(path, result):
             result.trace["word_error"] = str(exc)
     elif mode == "word":
         result.trace["word_error"] = "请在 Windows 安装 Microsoft Word 和 pywin32。"
-    result.layout["cache_from_pdf"] = mode == "libreoffice" or (mode == "auto" and not toc)
+    result.layout["cache_from_pdf"] = mode == "libreoffice" or (mode == "auto" and not toc and result.layout.get("renderer") != "word")
 
 
 def finish(result):

@@ -35,6 +35,9 @@ python "./scripts/mdreport.py" check "报告.docx" --agent
 | E107 | 使用顶层空分节块，放在两个有内容的节之间。方向仅支持 `portrait` 和 `landscape`。 |
 | E108 | 目录没有可用的章节或书签。请检查标题层级、目录深度和样板，必要时显式添加标题标识。 |
 | E109 | 标题编号设置有冲突，或强制编号的标题缺少已编号的父级。只选一种编号属性，按标题一到三级逐级编写。 |
+| E114 | 方案缺少基准、文件已变化或试排未通过。核对文件与 `--base-run`，按需重新复核。 |
+| E205 | 安装并授权桌面 Word 或安装 LibreOffice，再运行 `python install.py`。仅有虚拟打印机无法导出。 |
+| W321 / W322 | 任一格自然折为两行时轻警告。单格至少三行或同表至少三格折行时重警告。查看 `artifact_paths` 的高清图，行列包含表头。无法定位时查看 `review.table_review`。 |
 | E200 | 用运行脚本的同一 Python 执行 `python -m pip install -U PyYAML`。 |
 | E201 | 恢复默认包或修正 YAML。默认包不含原样板，不能直接强制重建。 |
 | E202 | 安装 Pandoc 并验证 pandoc --version。 |

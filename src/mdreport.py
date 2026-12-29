@@ -23,6 +23,8 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 
+import environment
+import optimization
 import history  # noqa: E402
 import docxpost  # noqa: E402
 import review_config  # noqa: E402
@@ -32,7 +34,7 @@ import publishing  # noqa: E402
 import source_checks  # noqa: E402
 import word_fields  # noqa: E402
 import page_cache  # noqa: E402
-from rendering import find_soffice, render, title_probe, tool_version  # noqa: E402
+from rendering import render, title_probe, tool_version  # noqa: E402
 from reporting import BuildError, Result  # noqa: E402
 
 DEFAULT_PROFILE = profiles.DEFAULT
@@ -82,6 +84,7 @@ def load_profile(path: Path, parents=(), *, user=None) -> dict:
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         raise BuildError("E201", f"请检查 YAML 配置 {path}。{exc}") from exc
+    chain = [str(path)]
     if isinstance(raw, dict) and "extends" in raw:
         parent = raw.pop("extends")
         if not isinstance(parent, str) or not parent.strip():
@@ -91,7 +94,9 @@ def load_profile(path: Path, parents=(), *, user=None) -> dict:
             if Path(parent).suffix.lower() not in (".yaml", ".yml"):
                 raise BuildError("E201", f"未找到内置配置 {parent}，也可使用相对 YAML 路径。")
             base_path = path.parent / parent
-        base = load_profile(base_path, (*parents, path), user=user)["raw"]
+        inherited = load_profile(base_path, (*parents, path), user=user)
+        chain += inherited["chain"]
+        base = inherited["raw"]
         for key, value in raw.items():
             if key == "review":
                 try:
@@ -192,7 +197,7 @@ def load_profile(path: Path, parents=(), *, user=None) -> dict:
             re.compile(cfg[key])
         except (re.error, TypeError) as exc:
             raise BuildError("E201", f"请修正 {path} 中的正则表达式 {key}。{exc}") from exc
-    return {"raw": raw, "cfg": cfg, "review": review}
+    return {"raw": raw, "cfg": cfg, "review": review, "chain": chain}
 
 
 def ensure_reference(raw: dict, force=False, *, inspect_only=False) -> Path:
@@ -233,7 +238,10 @@ def run_pandoc(md: Path, out: Path, ref: Path, raw: dict, result: Result):
         cmd.append("--syntax-highlighting=none")
     if not shutil.which("pandoc"):
         raise BuildError("E202", "请安装 Pandoc 并加入 PATH，用 pandoc --version 验证")
-    r = subprocess.run(cmd, capture_output=True)
+    text = result.layout.get("pandoc_text")
+    if text is not None:
+        cmd[1] = "-"
+    r = subprocess.run(cmd, capture_output=True, input=text.encode("utf8") if text is not None else None)
     messages = r.stderr.decode("utf-8", "replace").strip()
     result.trace["pandoc"] = dict(returncode=r.returncode, stderr=messages)
     other = []
@@ -270,7 +278,10 @@ def run_pandoc(md: Path, out: Path, ref: Path, raw: dict, result: Result):
 # 体检
 # --------------------------------------------------------------------------- #
 def parse_md(md: Path, cfg: dict, result: Result):
-    lines = md.read_text(encoding="utf-8-sig").splitlines()
+    text = result.layout.get("input_text")
+    if text is None:
+        text = md.read_text(encoding="utf-8-sig")
+    lines = text.splitlines()
     masked = source_checks.mask_blocks(lines, result)
     headings, captions, images = [], [], []
     caption = re.compile(cfg["table_caption_pattern"])
@@ -296,6 +307,9 @@ def check_source(md: Path, prof: dict, result: Result):
     lines = info["lines"]
     reader = prof["raw"].get("pandoc", {}).get("from", DEFAULT_READER)
     source_checks.inspect_source(info, prof["cfg"], result, reader)
+    requests = result.layout["image_requests_all"]
+    if any(source_checks.RELATIVE.intersection(r["attributes"]) for r in requests) or "input_text" in result.layout:
+        result.layout["pandoc_text"] = source_checks.rewrite_images("\n".join(lines), requests)
     source_checks.suggest_citations(md, result)
     if result.layout.get("suggest_profiles"):
         candidates = profiles.suggestions(md, result.layout["suggest_profiles"])
@@ -433,6 +447,8 @@ def build_docx(md, out, prof, result, rebuild):
             raise BuildError("E300", "请用 -o 指定不同于模板或源文件的输出路径")
     ref = ensure_reference(raw, force=rebuild)
     result.trace["reference"] = str(ref.resolve())
+    if result.layout.get("review_requested"):
+        optimization.inputs(result, md, prof)
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent, prefix=".mdreport-") as work:
         tmp = Path(work) / "report.docx"
@@ -445,7 +461,11 @@ def build_docx(md, out, prof, result, rebuild):
                                                       layout=result.layout)
         for issue in result.layout.get("diagnostics", []):
             result.issue(**issue)
-        for key in ("figure_sizes", "formula_cells", "equations", "page_breaks"):
+        for req in result.layout["image_requests"]:
+            if {"height-delta", "height-scale"}.intersection(req["attributes"]):
+                result.issue("E101", "未能匹配相对高度的插图，请核对路径和图片语法。", line=req["line"])
+                return
+        for key in ("tables", "figure_sizes", "formula_cells", "equations", "page_breaks"):
             if key in result.layout:
                 result.trace[key] = result.layout[key]
         for row in result.layout.get("equations", []):
@@ -493,17 +513,25 @@ def previous_review(md, out, result, stack):
 
 def cmd_build(md: Path, out: Path, prof=None, do_pdf=False, *, profile_path=DEFAULT_PROFILE,
               review=False, pages=(), mode="text", rebuild=False, bibliography=(), csl=None,
-              toc_depth=None, options=None) -> int:
+              toc_depth=None, options=None, trial=None) -> int:
     result = Result("build", review)
     result.layout["review_requested"] = review
     result.layout.update(options or {})
     md, out = md.resolve(), out.absolute()
+    result.trace["build_options"] = dict(
+        options={k: v for k,v in (options or {}).items() if k not in ("review_against", "reviewed_pages", "suggest_profiles")},
+        bibliography=list(map(str, bibliography)), csl=str(csl) if csl else None, toc_depth=toc_depth)
+    if trial:
+        result.layout.update(input_text=trial["text"], trial=True)
+        result.trace["environment"] = trial["environment"]
     result.trace.update(input=str(md), requested_output=str(out), pdf_requested=do_pdf,
                         review_requested=review, requested_pages=sorted(pages))
     with ExitStack() as stack, TemporaryDirectory(prefix="mdreport-word-") as work:
         if (do_pdf or review) and result.layout.get("renderer") != "libreoffice":
             result.layout["word_pdf"] = Path(work) / "report.pdf"
         try:
+            if not trial:
+                environment.require(result)
             previous_review(md, out, result, stack)
             publishing.options(md, result, bibliography, csl, toc_depth)
             if prof is None:
@@ -511,7 +539,9 @@ def cmd_build(md: Path, out: Path, prof=None, do_pdf=False, *, profile_path=DEFA
                 prof = configured_profile(profile_path)
             build_docx(md, out, prof, result, rebuild)
         except BuildError as exc:
-            result.issue(exc.code, str(exc))
+            result.issue(exc.code, str(exc), **exc.location)
+            if exc.code == "E205":
+                return result.finish(1, mode)
         except FILE_ERRORS as exc:
             result.issue("E300", f"请检查文件路径、权限、配置和 DOCX 完整性。{exc}")
         if out.parent.is_dir():
@@ -524,6 +554,8 @@ def cmd_build(md: Path, out: Path, prof=None, do_pdf=False, *, profile_path=DEFA
         if do_pdf or (review and result.log) or result.layout.get("cache_from_pdf"):
             code = render(result, do_pdf, set(pages))
         page_cache.finish(result)
+        if result.log and result.trace.get("flow"):
+            optimization.record(result, md, do_pdf)
         return result.finish(code, mode)
 
 
@@ -535,6 +567,11 @@ def cmd_pdf(docx: Path, mode="text", renderer="auto") -> int:
         return result.finish(1, mode)
     result.docx = docx
     result.layout["renderer"] = renderer
+    try:
+        environment.require(result)
+    except BuildError as exc:
+        result.issue(exc.code, str(exc))
+        return result.finish(1, mode)
     code = render(result, True, set())
     return result.finish(code, mode)
 
@@ -566,7 +603,7 @@ def shell_command(args):
 
 
 def cmd_doctor(profile_path, as_json=False, explicit=False):
-    """Check installation without generating a reference or rendering a report."""
+    """Verify Office using a disposable document and inspect templates read-only."""
     checks = []
     prof = {}
 
@@ -612,18 +649,21 @@ def cmd_doctor(profile_path, as_json=False, explicit=False):
             record("template", True, True, note)
         except (BuildError, *FILE_ERRORS) as exc:
             record("template", True, False, f"请检查参考文档。{exc}")
-    office = binary("LibreOffice", find_soffice(), False, "可选后备引擎，使用 Word 时无需安装。")
+    status = environment.inspect(inventory=True)
+    office = status["selected"]
+    for key, label in (("word", "Word"), ("libreoffice", "LibreOffice")):
+        item = status["engines"][key]
+        record(label, False, item["detected"] and (item["verified"] or bool(office and key != "word")),
+               item["detail"] + " " + str(item.get("path", "")), item.get("version"))
+    record("Office", True, bool(office), office or "E205 " + environment.failure(status))
     try:
         import page_review
         mupdf = record("PyMuPDF", False, True, page_review.pymupdf.__file__, page_review.pymupdf.VersionBind)
     except (ImportError, OSError, RuntimeError, AttributeError) as exc:
         mupdf = record("PyMuPDF", False, False, f"预览需运行 python -m pip install -U pymupdf。{exc}")
-    word = page_cache.word_available()
-    record("Word", False, word, "Word 已注册，已找到 pywin32。实际分页以构建结果为准。" if word
-           else "Word 导出与页码缓存需 Windows、Microsoft Word 和 pywin32。")
+    word = office == "word"
     ok = all(x["ok"] for x in checks if x["required"])
-    office = word or office
-    ready = dict(docx=ok, pdf=ok and office, review=ok and office and mupdf, word_page_cache=ok and word)
+    ready = dict(docx=ok, pdf=ok and bool(office), review=ok and office and mupdf, word_page_cache=ok and word)
     code = 0 if ok else 1
     invocation = []
     repairs = []
@@ -637,8 +677,12 @@ def cmd_doctor(profile_path, as_json=False, explicit=False):
             invocation.append("--review")
     elif not yaml_ok:
         repairs.append([sys.executable, "-m", "pip", "install", "-U", "PyYAML"])
+    if not office:
+        repairs.append([sys.executable, str(HERE.parent / "install.py")])
     if as_json:
-        print(json.dumps(dict(command="doctor", status="ok" if ok else "error", exit_code=code,
+        print(json.dumps(dict(environment=status, diagnostics=[] if office else [
+                              dict(code="E205", severity="error", category="environment", message=environment.failure(status))],
+                              command="doctor", status="ok" if ok else "error", exit_code=code,
                               ready=ready, checks=checks, user_config=prof.get("user_config"),
                               review_settings=prof.get("review"), pagination=prof.get("cfg", {}).get("pagination"),
                               recommended_argv=invocation,
@@ -648,7 +692,7 @@ def cmd_doctor(profile_path, as_json=False, explicit=False):
             print("用户配置 " + prof["user_config"])
         for item in checks:
             level = "必需" if item["required"] else "可选"
-            status = "OK" if item["ok"] else "FAIL"
+            status = "OK" if item["ok"] else "FAIL" if item["required"] else "未启用"
             print(f"[{level} {status}] {item['name']} {item['version'] or ''}  {item['detail']}")
         print(" | ".join(f"{name}: {'可用' if value else '不可用'}" for name, value in ready.items()))
         if invocation:
@@ -670,10 +714,15 @@ def page_numbers(value):
 
 def main():
     ap = argparse.ArgumentParser(prog="mdreport", description="Markdown → Word 报告导出")
-    ap.add_argument("--version", action="version", version="%(prog)s 2.10.0")
-    ap.add_argument("command", choices=["build", "clean", "check", "pdf", "styles", "doctor", "profiles", "import-template"])
+    ap.add_argument("--version", action="version", version="%(prog)s 2.11.0")
+    ap.add_argument("command", choices=["build", "optimize", "clean", "check", "pdf", "styles", "doctor", "profiles", "import-template"])
     ap.add_argument("target", nargs="?", help="build/check 传 md；pdf 传 docx；styles 可传模板")
     ap.add_argument("-o", "--output", help="输出 docx 路径")
+    action = ap.add_mutually_exclusive_group()
+    action.add_argument("--apply", choices=("A","B","C"), help="试排并应用留白方案")
+    action.add_argument("--undo", action="store_true", help="离线恢复优化前的源稿和成品")
+    ap.add_argument("--issue", help="留白诊断 ID")
+    ap.add_argument("--base-run", help="绑定复核运行 ID")
     ap.add_argument("--keep-runs", type=int, help="clean 保留的最近成功构建数，默认 3")
     ap.add_argument("--dry-run", action="store_true", help="clean 仅列出待清理、保留目录及字节数")
     ap.add_argument("--profile", default=DEFAULT_PROFILE, help="模板名或配置 YAML 路径")
@@ -712,6 +761,13 @@ def main():
     output.add_argument("--agent", action="store_true", help="精简构建结果与诊断")
     output.add_argument("--json", action="store_true", help="标准输出只返回一个 JSON 对象")
     a = ap.parse_args()
+    if a.command == "optimize":
+        if a.profile is not DEFAULT_PROFILE or a.project:
+            ap.error("optimize 沿用基准配置，更换模板后请重新 build --review")
+        if not a.target or not (a.apply or a.undo) or (a.undo and (a.issue or a.base_run)):
+            ap.error("optimize 需要 Markdown 路径，选择 --apply A|B|C 或单独 --undo")
+    elif a.apply or a.undo or a.base_run or a.issue:
+        ap.error("--apply、--undo、--issue、--base-run 仅用于 optimize")
     options = dict(preflight=a.preflight, check_captions=a.check_captions or a.preflight,
                    check_placeholders=a.check_placeholders or a.preflight,
                    check_escaping=a.check_escaping or a.preflight, check_language=a.check_language)
@@ -726,6 +782,8 @@ def main():
         ap.error("--page-cache 仅用于 build")
     if a.renderer and a.command not in ("build", "pdf"):
         ap.error("--renderer 仅用于 build 或 pdf")
+    if a.page_cache == "word" and a.renderer == "libreoffice":
+        ap.error("请在同一引擎上更新页码和渲染")
     if a.page_cache == "libreoffice" and a.renderer == "word":
         ap.error("LibreOffice 兼容页码缓存需要 LibreOffice 渲染")
     options["renderer"] = a.renderer or ("libreoffice" if a.page_cache == "libreoffice" else "auto")
@@ -744,7 +802,7 @@ def main():
         options.update(review_against=a.review_against, reviewed_pages=a.reviewed_pages)
     if a.command != "clean" and (a.keep_runs is not None or a.dry_run):
         ap.error("--keep-runs 和 --dry-run 仅用于 clean")
-    if a.command != "build" and (a.review or a.review_pages or a.pdf or (a.output and a.command != "clean")
+    if a.command != "build" and (a.review or a.review_pages or a.pdf or (a.output and a.command not in ("clean","optimize"))
                                  or a.rebuild_ref or a.toc or a.toc_depth):
         ap.error("--toc、--toc-depth、--review、--review-quality、--review-pages、--pdf、-o 和 --rebuild-ref 仅用于 build")
     if a.command not in ("build", "check") and (a.bibliography or a.csl):
@@ -785,6 +843,9 @@ def main():
     if not a.target:
         ap.error(f"{a.command} 请给出输入文件路径")
     target = Path(a.target)
+    if a.command == "optimize":
+        import transactions
+        return transactions.execute(a, cmd_build, mode, shell_command)
     if a.command == "clean":
         if (a.keep_runs is not None and a.keep_runs < 0) or not target.is_file():
             ap.error("clean 需要单个源文件，--keep-runs 不能为负")

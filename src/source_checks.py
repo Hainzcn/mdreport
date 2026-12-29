@@ -1,5 +1,6 @@
 """Source positions shared by the checker, Word layout and rendered diagnostics."""
 import json
+import math
 import re
 from collections import defaultdict
 from urllib.parse import unquote
@@ -105,6 +106,80 @@ def _check_captions(entries, result, chapter_lines=()):
             last = n
 
 
+ATTR = re.compile(r"""(?<!\S)([\w:-]+)\s*=\s*("[^"]*"|'[^']*'|[^\s]*)""")
+RELATIVE = {"height-delta", "height-scale", "fit"}
+
+
+def image_request(image, line, path, index, standalone):
+    raw = image[3] or ""
+    values = {}
+    for m in ATTR.finditer(raw):
+        key = m[1].lower()
+        if key in values:
+            raise ValueError("重复图片属性 " + key)
+        values[key] = m[2].strip("\"'")
+    if re.search(r"(?<!\S)(?:height-(?:delta|scale)|height|width|fit)(?=\s|$)", ATTR.sub("", raw)):
+        raise ValueError("请用 属性名=值 指定图片尺寸")
+    if "height-delta" in values and "height-scale" in values:
+        raise ValueError("height-delta 与 height-scale 只能选一项")
+    if values.get("fit", "contain") not in ("contain", "stretch"):
+        raise ValueError("fit 只支持 contain 或 stretch")
+    ident = ID.search(raw)
+    item = dict(id=ident[1] if ident else f"image-{line}-{index}-{path}", line=line,
+                path=unquote(path), caption=image[1], original=image[0], offset=image.start(),
+                width_cm=None, percent=None, attributes=values, standalone=standalone)
+    for key, units in (("width", "cm|mm|in|pt|px|%|"), ("height", "cm|mm|in|pt|px|"),
+                       ("height-scale", "%"), ("height-delta", "cm|mm|in|pt")):
+        if key not in values:
+            continue
+        sign = "[+-]" if key == "height-delta" else ""
+        m = re.fullmatch(rf"({sign}\d*\.?\d+)({units})", values[key], re.I)
+        if not m or not math.isfinite(float(m[1])) or (float(m[1]) <= 0 and not sign):
+            raise ValueError(f"图片 {key} 值无效。相对调整用 height-delta=-1cm 或 height-scale=90%")
+        n, unit = float(m[1]), m[2].lower() or "px"
+        if not math.isfinite(n * UNITS.get(unit, 1) * 360000):
+            raise ValueError(f"图片 {key} 的数值超出范围")
+        if key == "width" and unit == "%":
+            item["percent"] = n
+        elif key == "height-scale":
+            item["scale"] = n / 100
+        else:
+            item["delta_cm" if sign else key + "_cm"] = n * UNITS[unit]
+    return item
+
+
+def rewrite_images(text, requests, changes=None):
+    """Strip extensions for Pandoc or patch just the chosen occurrences in the original bytes."""
+    lines = text.splitlines(keepends=True)
+    if changes is not None:
+        ids = [r["id"] for r in requests]
+        if any(ids.count(k) != 1 for k in changes):
+            raise ValueError("图片 ID 缺失或重复")
+    for req in reversed(requests):
+        if changes is not None and req["id"] not in changes:
+            continue
+        i, start, raw = req["line"] - 1, req["offset"], req["original"]
+        if changes is None and not RELATIVE.intersection(req["attributes"]):
+            continue
+        if not lines[i].startswith(raw, start):
+            raise ValueError(f"第 {i+1} 行图片已变化")
+        img = IMAGE.fullmatch(raw)
+        attrs = img[3] or ""
+        if changes is None:
+            attrs = ATTR.sub(lambda m: "" if m[1].lower() in RELATIVE else m[0], attrs).strip()
+        else:
+            value = "height-delta=" + format(changes[req["id"]], "+.5f") + "cm"
+            matches = [m for m in ATTR.finditer(attrs) if m[1].lower() in ("height-delta", "height-scale")]
+            if matches:
+                m = matches[0]
+                attrs = attrs[:m.start()] + value + attrs[m.end():]
+            else:
+                attrs += (" " if attrs else "") + value
+        token = (raw[:img.start(3)-1] if img[3] is not None else raw) + ("{" + attrs + "}" if attrs else "")
+        lines[i] = lines[i][:start] + token + lines[i][start+len(raw):]
+    return "".join(lines)
+
+
 def inspect_source(info, cfg, result, reader):
     info["table_starts"] = markdown_checks.inspect(info["masked"], reader, result)
     opt = result.layout
@@ -125,14 +200,13 @@ def inspect_source(info, cfg, result, reader):
                     seen[key] = i
         for key, positions in placeholders.items():
             positions.extend([i] * line.count(key))
-        for image in IMAGE.finditer(line):
+        for image in IMAGE.finditer(masked):
             path = re.sub(r"""\s+(?:"[^"]*"|'[^']*')$""", "", image[2].strip()).strip("<>")
-            width = re.search(r"""\bwidth\s*=\s*["']?(\d*\.?\d+)(cm|mm|in|pt|px|%)""", image[3] or "", re.I)
-            requested = float(width[1]) if width else None
-            unit = width[2].lower() if width else ""
-            opt["image_requests"].append(dict(line=i, path=unquote(path), caption=image[1],
-                width_cm=requested * UNITS[unit] if unit in UNITS else None,
-                percent=requested if unit == "%" else None))
+            try:
+                item = image_request(image, i, path, len(opt["image_requests"])+1, masked.strip() == image[0])
+                opt["image_requests"].append(item)
+            except ValueError as exc:
+                result.issue("E101", str(exc), line=i, subtype="image_dimensions")
             captions.append((i, image[1], "image"))
         text = re.sub(r"^\[(.+)\]\{#[^}]+\}$", r"\1", line)
         if len(text) <= 120 and LABEL.match(text) and not re.search(r"[。！？]|[.!?]$", text):

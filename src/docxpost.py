@@ -496,7 +496,7 @@ def fit_formulas(rows, widths, cfg, layout, number, rows_text):
                 text, [para_text(c) for c in cells if "<m:oMath" not in c])
             layout.setdefault("diagnostics", []).append(dict(
                 code="W310", priority="P0", message=f"表 {number} 第 {row} 行第 {col+1} 列公式预计需 {need/20:.1f} pt，"
-                f"列宽 {widths[col]/20:.1f} pt。请改用横向节或将完整公式移至表下，交付前检查裁切。", **item))
+                f"列宽 {widths[col]/20:.1f} pt。请核对列宽或将完整公式移至表下，交付前检查裁切。", **item))
 
 
 def process_table(tbl: str, book: StyleBook, cfg: dict, stats: dict, layout) -> str:
@@ -521,15 +521,20 @@ def process_table(tbl: str, book: StyleBook, cfg: dict, stats: dict, layout) -> 
                           for c in re.findall(r"<w:tc>.*?</w:tc>", row, re.S)])
 
     total = int(cfg.get("content_twips", 9000) * cfg.get("width_pct", 5000) / 5000)
-    widths = column_widths(rows_text, total) if cfg.get("auto_width", True) else []
+    merged = bool(re.search(r"<w:(gridSpan|vMerge|hMerge)\b", tbl))
+    widths = column_widths(rows_text, total) if cfg.get("auto_width", True) and not merged else []
     measured = widths or [int(n) for n in re.findall(r'<w:gridCol w:w="(\d+)"', tbl)]
-    if len(measured) == max(map(len, rows_text), default=0):
-        number = stats["tables"] + 1
+    number = stats["tables"] + 1
+    positions = layout.get("table_lines", [])
+    first = positions[number-1] if number <= len(positions) else None
+    if not merged and len(measured) == max(map(len, rows_text), default=0):
         fit_formulas(rows, measured, cfg, layout, number, rows_text)
-        if len(measured) >= 2 and all(len(r) == len(measured) for r in rows_text):
-            layout.setdefault("tables", []).append(dict(number=number, widths=measured.copy(),
-                rows=[[visible_text(c) for c in re.findall(r"<w:tc>.*?</w:tc>", row, re.S)]
-                      for _, _, row in rows]))
+    raw_cells = [re.findall(r"<w:tc>.*?</w:tc>", row, re.S) for _, _, row in rows]
+    layout.setdefault("tables", []).append(dict(number=number, widths=measured.copy(), line=first,
+        rows=[[visible_text(c) for c in row] for row in raw_cells], merged=merged,
+        cells=[[dict(segments=[visible_text(t) for t in re.split(r"<w:br\b[^>]*/>|</w:p>", c) if visible_text(t)],
+                     formula="<m:oMath" in c, merge=re.findall(r'<w:(?:gridSpan|[vh]Merge)\b[^>]*>', c))
+                for c in row] for row in raw_cells]))
 
     # A row with more text than a page must be allowed to split. A short
     # table by row count can also be far too tall to chain together.
@@ -578,6 +583,7 @@ def process_table(tbl: str, book: StyleBook, cfg: dict, stats: dict, layout) -> 
                 tcpr += f'<w:tcW w:w="{widths[cidx]}" w:type="dxa" />'
             elif re.search(r"<w:tcW\b[^>]*/>", cell):
                 tcpr += re.search(r"<w:tcW\b[^>]*/>", cell).group(0)
+            tcpr += "".join(re.findall(r'<w:(?:gridSpan|[vh]Merge)\b[^>]*/>', cell))
             if is_head and len(rows) > 1:
                 tcpr += header_border(cfg)
             tcpr += '<w:vAlign w:val="center" /></w:tcPr>'
@@ -598,8 +604,10 @@ def process_table(tbl: str, book: StyleBook, cfg: dict, stats: dict, layout) -> 
                     new = pagination(new, keep_next=keep_next, keep_lines=False if tall else None)
                 if "<w:drawing>" in new:
                     col_width = widths[cidx] if widths else total // max(1, len(cells))
-                    new = clamp_images(new, max(1, col_width - 260) * EMU_PER_TWIP,
-                                       max(1, available - 900) * EMU_PER_TWIP)
+                    cell_cfg = dict(cfg, content_twips=max(1, col_width - 260))
+                    new = re.sub(r"<w:drawing>.*?</w:drawing>",
+                                 lambda m: size_figure(m[0], layout, cell_cfg, max(1, available-900),
+                                                       stats["sections"], True), new, flags=re.S)
                 cell = cell.replace(para, new, 1)
                 stats["table_cells"] += 1
 
@@ -634,6 +642,7 @@ def process_table(tbl: str, book: StyleBook, cfg: dict, stats: dict, layout) -> 
         else:
             tbl = tbl.replace("</w:tblPr>", "</w:tblPr>" + grid, 1)
 
+    layout["tables"][-1]["keep_together"] = small
     stats["tables"] += 1
     return tbl
 
@@ -658,7 +667,7 @@ def clamp_images(p: str, max_emu: int, max_height: int, requested=None) -> str:
     return re.sub(r'<(?:wp:extent|a:ext)\b[^>]*>', fix, p)
 
 
-def size_figure(p, layout, cfg, room, section):
+def size_figure(p, layout, cfg, room, section, in_table=False):
     # Pandoc may already have clipped an explicit width to the portrait page
     # before the section marker has been translated to a real w:sectPr.
     path = re.search(r'<pic:cNvPr\b[^>]*\bdescr="([^"]+)"', p)
@@ -681,26 +690,47 @@ def size_figure(p, layout, cfg, room, section):
     # Without explicit distances Writer reserves ~9 pt per side and shifts
     # otherwise full-width images across the right margin.
     scaled = scaled.replace("<wp:inline>", '<wp:inline distT="0" distB="0" distL="0" distR="0">')
-    extent = re.search(r'<wp:extent\b[^>]*\bcx="(\d+)"', scaled)
+    extent = re.search(r'<wp:extent\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"', scaled)
     if extent:
         figures = layout.setdefault("figure_sizes", [])
-        actual = round(int(extent[1])/CM, 3)
+        request = item or {}
+        attrs = request.get("attributes", {})
+        w0, h0 = int(extent[1]), int(extent[2])
+        stretch = attrs.get("fit") == "stretch"
+        h1 = h0 * request.get("scale", 1) + request.get("delta_cm", 0) * CM
+        if not math.isfinite(h1) or h1 < 1:
+            raise BuildError("E101", f"第 {request.get('line')} 行图片目标高度必须为有限正数", line=request.get("line"))
+        w1 = w0 if stretch else w0 * (h1/h0)
+        factor = min(1, room * EMU_PER_TWIP / h1, maximum / w1)
+        w = w0 if stretch else max(1, round(w1 * factor))
+        h = max(1, round(h1 * factor))
+        if (w, h) != (w0, h0):
+            def resize(m):
+                return re.sub(r'\b(cx|cy)="\d+"', lambda a: f'{a[1]}="{w if a[1]=="cx" else h}"', m[0])
+            scaled = re.sub(r'<(?:wp:extent|a:ext)\b[^>]*>', resize, scaled)
+        actual = round(w/CM, 3)
         label = re.match(r"图\s*(?:[A-Za-z\d]+[.-])?\d+", item["caption"]) if item else None
         name = label[0] if label else f"第 {len(figures)+1} 张图"
         info = dict(section=section, figure=name, orientation=orientation,
             line=item["line"] if item else None, requested_cm=requested,
             limit_cm=limit, available_cm=round(body/CM, 3), actual_cm=actual)
+        info.update(id=request.get("id"), request=request, base_width_cm=w0/CM, base_height_cm=h0/CM,
+                    target_width_cm=w1/CM, target_height_cm=h1/CM, actual_width_cm=w/CM, actual_height_cm=h/CM,
+                    height_delta_cm=(h-h0)/CM, max_height_cm=min(room*EMU_PER_TWIP, maximum*h0/w0)/CM,
+                    in_table=in_table, adjustable=bool(request.get("standalone") and not in_table
+                        and not stretch and "height" not in attrs and "<wp:inline" in p
+                        and not re.match(r"(?:https?://|data:)", source or "", re.I)))
         figures.append(info)
-        if requested and requested - actual > .001:
-            reason = ("本页可用高度（含图题预留）" if actual + .001 < maximum / CM
+        if factor < .99999 or (requested and requested - w0/CM > .001):
+            reason = ("本页可用高度（含图题预留）" if (h >= room * EMU_PER_TWIP - 1 or h0 >= room * EMU_PER_TWIP - 1)
                       else "当前节版心宽度" if body < round(limit * CM) else "figure." + key)
             info["limited_by"] = reason
-            if reason.startswith("figure.") and body > maximum:
+            if reason.startswith("figure.") and body > maximum and requested:
                 width = min(requested, body / CM)
                 info["suggested_yaml"] = f"figure:\n  {orientation}_max_width_cm: {width:.3f}".rstrip("0").rstrip(".")
             layout.setdefault("diagnostics", []).append(dict(
                 code="W312", priority="P2", **info,
-                message=f"{name} 请求宽度 {requested:g} cm，实际 {actual:g} cm，受 {reason} 限制。"))
+                message=f"{name} 请求宽度 {requested or w1/CM:g} cm，实际 {actual:g} cm，高度 {h/CM:.3f} cm，受 {reason} 限制。"))
     return scaled
 
 
@@ -919,6 +949,12 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
             p = add_jc_center(p) if cfg.get("center_figures", True) else p
             p = fields.caption(p, idx, True)
             layout["captions"].append(para_text(p))
+            if layout.get("figure_sizes"):
+                last = layout["figure_sizes"][-1]
+                last["caption"] = para_text(p)
+                label = re.match(r"图\s*(?:[A-Za-z\d]+[.-])?\d+", last["caption"])
+                if label:
+                    last["figure"] = label[0]
             remember(layout, "figure_caption", p)
             stats["figure_captions"] += 1
             out_blocks.append((s, e, "p", p))
@@ -1041,6 +1077,8 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
     toc = publishing.contents(toc_entries, first_width, toc_depth, parts, book, layout) if toc_depth else ""
     layout["toc"] = toc_entries
     stats["toc_entries"] = len(toc_entries)
+    for table in layout["tables"]:
+        table["caption"] = layout.get("table_labels", {}).get(table["number"])
     resolved = [(s, e, kind, fields.links(xml)) for s, e, kind, xml in out_blocks]
     new_body = page_breaks.apply(resolved, body, page_headings, toc, toc_after,
                                  cfg.get("pagination", page_breaks.DEFAULTS), layout)

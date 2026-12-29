@@ -10,10 +10,12 @@ DEFAULTS = {
                        ignore_cover=True, ignore_toc=True, downgrade_explicit_breaks=True),
     "equations": dict(center_offset_pt=5, right_offset_pt=3, min_gap_pt=5),
     "overflow": dict(text_pt=4, object_pt=2),
+    "table": dict(enabled=True, warning_lines=2, severe_lines=3, severe_wrapped_cells=3, ignore_manual_breaks=True),
+    "optimization": dict(max_change_ratio=.15, max_trials=3, safety_pt=8),
     "severity": {},
 }
 LAYOUT_WARNINGS = {"W301", "W303", "W305", "W306", "W307", "W308", "W309", "W310",
-                   "W311", "W312", "W314", "W315", "W317", "W318", "W319", "W320"}
+                   "W311", "W312", "W314", "W315", "W317", "W318", "W319", "W320", "W321", "W322"}
 
 
 def merge(base, overrides):
@@ -43,7 +45,7 @@ def resolve(*layers):
         raise ValueError("review.page_number_corner 请填写 left 或 right")
     if settings["quality"] not in ("auto", "low", "standard", "high"):
         raise ValueError("review.quality 请填写 auto、low、standard 或 high")
-    for group in ("whitespace", "equations", "overflow"):
+    for group in ("whitespace", "equations", "overflow", "table", "optimization"):
         for key, value in settings[group].items():
             path = f"review.{group}.{key}"
             if key not in DEFAULTS[group]:
@@ -51,11 +53,17 @@ def resolve(*layers):
             if isinstance(DEFAULTS[group][key], bool):
                 if type(value) is not bool:
                     raise ValueError(f"{path} 请填写 true 或 false")
+            elif group == "table" or key == "max_trials":
+                if type(value) is not int or value < 1:
+                    raise ValueError(f"{path} 请填写正整数")
             elif key.endswith("_ratio"):
                 if type(value) not in (int, float) or not 0 <= value <= 1:
                     raise ValueError(f"{path} 请填写 0 至 1 的比例")
             elif type(value) not in (int, float) or not 0 <= value < math.inf:
                 raise ValueError(f"{path} 请填写非负的磅数")
+    t = settings["table"]
+    if not 2 <= t["warning_lines"] < t["severe_lines"]:
+        raise ValueError("review.table 要求 2 ≤ warning_lines < severe_lines")
     space = settings["whitespace"]
     if space["severe_blank_ratio"] < space["bottom_blank_ratio"]:
         raise ValueError("review.whitespace.severe_blank_ratio 不能低于 bottom_blank_ratio")

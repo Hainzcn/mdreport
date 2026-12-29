@@ -14,7 +14,8 @@ else:
 
 
 class BuildError(Exception):
-    def __init__(self, code, message):
+    def __init__(self, code, message, **location):
+        self.location = location
         super().__init__(message)
         self.code = code
 
@@ -41,6 +42,8 @@ class Result:
             return
         severity = severity or ("error" if code.startswith("E") else "warning")
         category = {"1": "source", "2": "profile", "4": "render"}.get(code[1:2], "build")
+        if code == "E205":
+            category = "environment"
         if code == "I117":
             category = "profile"
         if code in ("I313", "I316") or code in review_config.LAYOUT_WARNINGS:
@@ -85,7 +88,7 @@ class Result:
                              and c["bbox_pt"] == issue.get("bbox_pt")), None)
                 path = crop["path"] if crop else page.get("detail") or page.get("overview")
                 if path:
-                    issue["artifact_path"] = path
+                    issue.setdefault("artifact_path", path)
             if issue["actionable"] and ("page" in issue or "line" in issue):
                 issue.setdefault("suggested_fix", issue["message"].rstrip("。").rsplit("。", 1)[-1] + "。")
         data = dict(schema_version=1, command=self.command, status=status, exit_code=code,
@@ -96,6 +99,9 @@ class Result:
             data["features"] = self.features
         if self.cache:
             data["page_cache"] = self.cache
+        self.review.setdefault("table_review", dict(status="not_run"))
+        if self.command == "check":
+            data["table_review"] = self.review["table_review"]
         if self.command != "check":
             data.update(docx=self.docx, pdf=self.pdf, pages=self.pages, counts=self.counts,
                         renderer=self.renderer, review=self.review, log=self.log)
@@ -148,6 +154,12 @@ class Result:
             if self.review.get("reused_pages") and not self.review.get("pending_pages"):
                 note = "所有页面均沿用已确认的复核"
             print(f"review: {state} ({note})")
+        coverage = self.review.get("table_review") or {}
+        if coverage.get("status") == "partial":
+            for table in coverage["tables"]:
+                if table["unknown"]:
+                    print(f"表 {table['table']} 实测 {table['measured_cells']}/{table['total_cells']} 格，"
+                          f"{table['unknown'][0]}，请人工核对。")
         reused = set(self.review.get("reused_pages", ()))
         requested = set(self.trace.get("requested_pages", ()))
         if "previous_review" in self.layout and "pending_pages" in self.review:
@@ -193,8 +205,18 @@ class Result:
             if issue["category"] in ("source", "layout"):
                 level = ("原稿" if issue["category"] == "source" else "版式") + level.strip() + " "
             print(f"{issue['code']}{location} | {level}{msg}", file=stream)
+            if issue.get("schemes"):
+                from mdreport import shell_command
+                for plan in issue["schemes"]:
+                    changes = "、".join(f"{c['figure']} {c['delta_cm']:+.2f} cm" for c in plan["changes"])
+                    print(f"方案 {plan['scheme']} 估算 {changes}", file=stream)
+                    print(shell_command(plan["apply_argv"]), file=stream)
+            elif issue.get("unavailable_reason"):
+                print(issue["unavailable_reason"], file=stream)
             if issue.get("suggested_yaml"):
                 print("建议合并到项目配置：\n" + issue["suggested_yaml"], file=stream)
+            for path in issue.get("artifact_paths", []):
+                print(f"crop: {path}", file=stream)
             if "bbox_pt" in issue:
                 record = self.review.get("page_map", {}).get(str(issue["page"]), {})
                 for crop in record.get("crops", []):

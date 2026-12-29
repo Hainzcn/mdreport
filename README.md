@@ -21,6 +21,27 @@ Markdown → 源文件检查 → Pandoc → 样式后处理 → 结构校验 →
   预览或 PDF → Windows 优先 Word，其他平台用 LibreOffice → 导出一次 PDF → 页面检查、PNG 总览和可选交付 PDF
 ```
 
+## 相对图高和可撤回的留白优化
+
+用 `![图 1 实验结果](a.png){#fig-a width=12cm height-delta=-1cm}` 相对基准高度等比缩小。也可写 `height-delta=+5mm` 或 `height-scale=90%`，二选一。增减量支持 cm、mm、pt、in。默认 `fit=contain`，显式 `fit=stretch` 固定宽度，会改变纵横比。每次从未调整的受限尺寸计算。详见日志 `trace.figure_sizes`。
+
+~~~powershell
+python src/mdreport.py build 报告.md --review --pdf --agent
+python src/mdreport.py optimize 报告.md --issue gap-01 --apply A --agent
+python src/mdreport.py optimize 报告.md --issue gap-01 --apply B --agent
+python src/mdreport.py optimize 报告.md --undo --agent
+~~~
+
+使用实际诊断的 `schemes[].apply_argv` 绑定运行 ID 和输出路径。A 缩小一图，B 分摊给当前页前序多图，C 放大填补留白。无可靠锚点、保护分页或空间不足时不提供对应命令。仅在获准修改源稿时执行。试排会检查同一引擎下的留白率、页数、图题、越界和表格风险，通过后回写图片属性、成品和日志，并推荐一张低清区间图。预览不会自动标为已确认。
+
+同一问题切换始终取原稿，重复应用不叠加。多处优化按后进先出撤回。快照含原稿和成品，保存在输出目录的 `.mdreport` 内，请按原文档的保密要求管理。切勿编辑快照。文件冲突时先检查差异，再重新复核。中断后用相同路径重新运行优化命令恢复。仅要求预览时保持原 PDF 不变。
+
+~~~yaml
+review:
+  table: {enabled: true, warning_lines: 2, severe_lines: 3, severe_wrapped_cells: 3, ignore_manual_breaks: true}
+  optimization: {max_change_ratio: 0.15, max_trials: 3, safety_pt: 8}
+~~~
+
 ## 系统要求
 
 | 依赖 | 版本 | 用途 | 说明 |
@@ -28,11 +49,11 @@ Markdown → 源文件检查 → Pandoc → 样式后处理 → 结构校验 →
 | pandoc | 3.12.1（已验证） | Markdown → docx | 须位于 `PATH` |
 | Python | ≥ 3.8（验证于 3.10.11） | 运行脚本 | 无需安装本工具，源码目录直接执行 |
 | PyYAML | 6.0.3（已验证） | 读取配置 | `pip install pyyaml` |
-| LibreOffice | 26.8（已验证） | 可选的 PDF 后备引擎 | 自动探测常见安装路径，或 `PATH` 中的 `soffice` |
+| LibreOffice | 26.8（已验证） | Word 不可用时必需 | 自动探测常见安装路径，或 `PATH` 中的 `soffice` |
 | PyMuPDF | 1.28.2（已验证） | 读取页数、生成预览和页面提示 | `python -m pip install pymupdf`，导出 PDF 本身无需它 |
-| Microsoft Word 和 pywin32 | Windows 下可选 | 更新目录、页码并原生导出 PDF | 安装 Word，在同一 Python 执行 `python -m pip install pywin32` |
+| Microsoft Word 和 pywin32 | Windows 首选 | 更新目录、页码并原生导出 PDF | 安装 Word，在同一 Python 执行 `python -m pip install pywin32` |
 
-不需要页码缓存时可用 `--page-cache off` 跳过页码计算。[语义分页](#语义分页)规则仍会写入 DOCX。基础 DOCX 构建不依赖 Office。
+不需要页码缓存时可用 `--page-cache off` 跳过页码计算。[语义分页](#语义分页)规则仍会写入 DOCX。导出 DOCX 或 PDF 均须有可用的 Word 或 LibreOffice。Windows 首选 Word。两者都不可用时 E205 在转换前停止，已有成品保持不变。Microsoft Print to PDF 无法代替排版引擎。
 
 ## 安装与部署
 
@@ -49,19 +70,15 @@ python -m unittest discover -s tests -v
 
 默认模板已随包提供。技能内入口为 scripts/mdreport.py，配置为 assets/profiles/default.yaml。下文的命令从仓库根目录执行。参见 [开发计划](docs/开发计划.md) 和 [验证记录](docs/验证记录.md)。
 
-```bash
-# 1. 安装 pandoc 并确认可用
-pandoc --version
+先准备 Python ≥ 3.8 和至少一个 Office 引擎。在仓库或技能解压根目录执行一条命令。
 
-# 2. 安装 Python 依赖
-python -m pip install -r requirements.txt  # 必需
-python -m pip install pymupdf              # 需要预览时安装
+~~~powershell
+python install.py
+~~~
 
-# 3. 检查环境与模板
-python src/mdreport.py doctor
-```
+入口使用当前解释器安装 PyYAML、PyMuPDF 和 Word 自动化所需的 pywin32。缺少 Pandoc 时 Windows 可通过 winget 安装。不会安装 Office。随后自动运行环境自检和 [DOCX、PDF、预览冒烟样稿](smoke.md)。仅导出 DOCX 或 PDF 可单独安装 PyYAML 和对应的引擎依赖。
 
-`doctor` 只读检查 Python、PyYAML、Pandoc、配置和模板，分别列出 LibreOffice、PyMuPDF、Windows Word 注册和 pywin32。Word 探测不启动应用，实际可用性以构建时的 `page_cache` 为准。只有必需项失败才返回 1。通过后可复制推荐命令并替换报告路径。`doctor --json` 提供 `recommended_argv` 和 `repair_argv`，前者是构建参数数组，后者列出可直接执行的依赖修复命令数组。
+`doctor --json` 通过 `environment.engines` 区分发现与验证。用临时 DOCX 独立试导出 PDF，优先使用验证通过的 Word，必要时验证 LibreOffice。可查看 `ready`、`recommended_argv` 和 `repair_argv`。检查源码、查询模板、清理和撤回无需启动 Office。
 
 ## 快速开始
 
@@ -199,10 +216,11 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 - **题目试排** 可用 `python src/mdreport.py build report.md --fit-title --agent`。额外调用一次所选渲染引擎 并用 PyMuPDF 检测孤字，按半磅调整，最多缩小 2 磅。显式字号和手动换行优先。自动开启最终预览，仍有孤字时保留 W311。试排失败时保留原字号并提示 W407。
 - **配置建议** W311 可测得字号时、W312 受可放宽的配置上限限制时，输出可合并的 `suggested_yaml` 片段。I117 列出项目模板、同名 YAML 和以 profile 或 mdreport 为独立后缀的配置候选。传入 `--profile` 后不再推荐。
 - **W311** 提示题目末行孤立的汉字，排除显式换行。可在继承 `default` 的项目配置里设置 `styles.title_size_pt: 20`，允许半磅值。省略时保留模板字号。
+- **W321 / W322** 按 Word 表格渲染后的自然折行判级。任一格两行建议精简。任一格至少三行或同表至少三格折行，须查看独立高清图，按权限精简和复核。行列从 1 开始，含表头。两行黄框，三行及以上红框。主动断行按最长一段计算。见 `review.table_review` 的测量覆盖率和未知原因。合并格、复杂公式或文本无法对应时请人工核对。
 - **W312** 提示图片受限，提供图号、源行、请求和实际宽度以及限制来源。`figure.landscape_max_width_cm` 和 `figure.portrait_max_width_cm` 分别覆盖横向节与纵向节的上限，默认沿用 `figure.max_width_cm`。
 - **W116** 表示有引用键但未指定文献库。检查同目录的 BibTeX、CSL JSON 匹配数量和 CSL 候选，按需指定 `--bibliography` 和 `--csl`。不会自动选取或加载候选文件用于排版。
 - 同页可有多条诊断。`review.flagged_pages` 列出红底页码，`review.details[].codes` 给出高清页对应的编号。自定义页框、特别浅的内容、多栏、分节或 PDF 文字无法提取时可能误报或漏报。
-- `review: ready` 和 `review: warnings` 表示预览可查看。仍需实际检查分页、图题分离、表格越界等问题。LibreOffice 和 Word 的分页可能不同。工具不为消除警告修改报告。
+- `review: ready` 和 `review: warnings` 表示预览可查看。仍需实际检查分页、图题分离、表格越界等问题。LibreOffice 和 Word 的分页可能不同。普通构建不改源稿。
 
 本次预览和详细日志位于实际输出文件旁的 `.mdreport/<文档名>/run-<唯一标识>/`。每次构建使用独立目录，保留 `build.json` 和本次生成的 PNG。临时 PDF 和渲染器工作目录会被清理。只认本次输出的路径，旧成品不会被当作转换结果。日志和图片可能含原文与本机路径，交付时按需选择。
 
@@ -258,7 +276,8 @@ python src/mdreport.py import-template <sample.docx> --name <name> [--project <d
 
 | 子命令 | 功能 | 输出 |
 |---|---|---|
-| `doctor` | 只读环境自检 | 必需项、可选项和可用能力 |
+| `optimize` | 选用或撤回留白方案 | `--issue`、`--apply A/B/C` 或 `--undo` |
+| `doctor` | 环境试导出 | 必需项、可选项和可用能力 |
 | `build` | 转换、样式后处理、XML 合法性校验 | `.docx`；指定 `--pdf` 时附带 PDF |
 | `check` | 只读检查 Markdown 或 Word 文件 | 返回 Markdown 摘要与诊断，或 DOCX 中的失效书签与引用 |
 | `pdf` | 已有 docx 转 PDF | `.pdf`，附带页数 |
@@ -386,7 +405,7 @@ review:
   severity: {W320: info, W301: "off"}
 ~~~
 
-`equations` 控制 W314 的公式中心偏差、编号右缘偏差和最小同排间距。`overflow` 控制 W307 的文字与其他对象越界容差，纸面裁切 W309 仍单独判断。磅数必须是非负有限数。`severity` 可逐项设为 `warning`、`info`、`"off"` 或 `default`，分别表示强制告警、仅提示、关闭、恢复内置判断。仅支持版式告警 W301、W303、W305～W312、W314、W315、W317～W320。信息不会单独触发标红和高清页。源文件错误和渲染失败仍会报告。
+`equations` 控制 W314 的公式中心偏差、编号右缘偏差和最小同排间距。`overflow` 控制 W307 的文字与其他对象越界容差，纸面裁切 W309 仍单独判断。磅数必须是非负有限数。`severity` 可逐项设为 `warning`、`info`、`"off"` 或 `default`，分别表示强制告警、仅提示、关闭、恢复内置判断。仅支持版式告警 W301、W303、W305～W312、W314、W315、W317～W322。W322 降为提示时仍保留高清证据。源文件错误和渲染失败仍会报告。
 
 ### 模板与排版
 
@@ -539,7 +558,7 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.10.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.11.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
 
 ## 许可证
 

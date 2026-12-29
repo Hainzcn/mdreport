@@ -66,6 +66,8 @@ $$
 
 ## 常用写法
 
+Markdown 表格最终会转换为可编辑的 Word 表格。列宽、字体和分页由模板及渲染引擎决定。保持表头和单元格精简可读，按导出后的实际版面复核。未经用户明确要求，不得自行改用横向页面。
+
 题注写作“图 1　测量曲线”“表 1　实验数据”时，引用自带标签，编号后的空格由正文提供。连续编号保留“表1”或“表 1”的原有间隔。
 
 | Markdown | 正文显示 |
@@ -86,11 +88,14 @@ $$
 
 默认模板 `default` 使用 11 磅正文、单倍行距和三线表。指定模板用 `--profile 模板名` 或 YAML 路径。用户或样板要求小四、1.5 倍行距时可选 `academic`。仅调整图宽时继承 `default`。导入 DOCX 样板、修改样式见[模板维护](references/templates.md)。
 
-构建会检查源稿和 DOCX 结构。环境排查用 `python "./scripts/mdreport.py" doctor`，复制推荐命令后替换路径。DOCX 需 Python、PyYAML 和 Pandoc，预览另需 PyMuPDF。
+构建会检查源稿和 DOCX 结构。环境排查用 `python "./scripts/mdreport.py" doctor`，复制推荐命令后替换路径。安装用 `python install.py`。DOCX 需 Python、PyYAML、Pandoc 和至少一个可用的 Word 或 LibreOffice。E205 时停止导出。预览另需 PyMuPDF。
 
 PDF 在 Windows 优先用 Word 和 pywin32，失败时回退到 LibreOffice。其他平台用 LibreOffice。`--renderer word` 或 `--renderer libreoffice` 固定引擎。仅用 `--review` 时清理临时 PDF。已有文档用 `python "./scripts/mdreport.py" pdf "报告.docx"` 导出。
 
 ## 核对与交付
+
+- W321 建议精简。W322 须查看每张独立高清局部图。允许改写时须精简并重建，必要保留时说明原因。仅转换原稿时保留原文并报告问题。
+- 获准调整版式时，可直接运行留白诊断给出的方案命令。A 缩小单图，B 分摊缩小，C 放大填补。查看唯一的区间图，再决定保留、切换或 `optimize 报告.md --undo`。切换和撤回沿用原输出路径。
 
 - 构建摘要列出公式、图片和表格数量。诊断中的 `line` 指向源文件，`page` 指向渲染页。按编号查[故障排查](references/troubleshooting.md)。允许缩小题目时可用 `--fit-title` 试排，最多缩小 2 磅。
 - 使用 `--toc` 时，`page_cache.toc` 为 `word` 表示 Word 已填充目录。`pending` 表示空域，需在 Word 更新整个目录并保存。PDF 中有目录不能证明 DOCX 目录已填充。

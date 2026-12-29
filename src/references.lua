@@ -142,5 +142,10 @@ function Pandoc(doc)
     end
     return el
   end
-  return doc:walk({Link=link, Div=section, Header=heading})
+  local function table_breaks(el)
+    return el:walk({RawInline=function(raw)
+      if raw.format == "html" and raw.text:lower():match("^<br%s*/?>$") then return pandoc.LineBreak() end
+    end})
+  end
+  return doc:walk({Link=link, Div=section, Header=heading, Table=table_breaks})
 end

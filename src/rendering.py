@@ -101,6 +101,9 @@ def _inspect(result, pdf, page_review, requested):
                 return
             overviews, details, warnings = page_review.make_previews(
                 doc, result.log.parent, requested, result.layout, index=result.review)
+            for key in ("flow", "quality_issues"):
+                if key in result.layout:
+                    result.trace[key] = result.layout[key]
             if result.layout.get("equations"):
                 measured = result.layout.get("equation_measurements", [])
                 result.review["equations"] = measured
@@ -172,6 +175,12 @@ def _choose_pdf(result, work):
             raise RuntimeError("未找到 LibreOffice，请安装或改用 --renderer auto。")
         raise RuntimeError((f"Word: {error}。" if error else "") + "未找到可用引擎，请安装 Word 和 pywin32 或 LibreOffice。")
     if error and mode == "auto":
+        if result.trace.get("environment"):
+            import environment
+            fallback = environment.inspect("libreoffice")
+            if not fallback["selected"]:
+                raise RuntimeError(environment.failure(fallback))
+            result.trace["environment"]["fallback"] = fallback
         result.issue("W408", f"Word 自动化失败，改用 LibreOffice。{error}")
     try:
         version = tool_version(executable)

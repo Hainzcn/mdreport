@@ -55,7 +55,8 @@ def _overview_layout(rects, quality="standard"):
         return (max(widths) / min(widths)) ** 2 * max(height, 1 / height)
 
     ratios = [r.width / r.height for r in rects]
-    rows = [ratios[:4], ratios[4:]] if len(ratios) == 8 else min(_partitions(ratios), key=score)
+    rows = ([ratios[i:i+4] for i in range(0, len(ratios), 4)] if len(ratios) >= 8
+            else min(_partitions(ratios), key=score))
     # Preserve the pixel budget of a 600 x 846 thumbnail in either orientation.
     area = sum(min(600 / min(r.width, r.height), 846 / max(r.width, r.height)) ** 2
                * r.width * r.height for r in rects)
@@ -75,7 +76,7 @@ def _overview_layout(rects, quality="standard"):
     return width + 2 * GAP, y, tiles
 
 
-def _save_image(doc, numbers, flagged, target, corner, regions, *, detail=False, quality="standard"):
+def _save_image(doc, numbers, flagged, target, corner, regions, *, detail=False, quality="standard", labels=None, footer=None):
     rects = [doc[n - 1].rect for n in numbers]
     if detail:
         rect = rects[0]
@@ -87,13 +88,13 @@ def _save_image(doc, numbers, flagged, target, corner, regions, *, detail=False,
     # A landscape page should not get a larger label than its portrait neighbor.
     scale = min(min(tile[2:]) for tile in tiles) / 600
     with pymupdf.open() as sheet:
-        canvas = sheet.new_page(width=w, height=h)
+        canvas = sheet.new_page(width=w, height=h+(24 if footer else 0))
         canvas.draw_rect(canvas.rect, color=None, fill=(0.85, 0.88, 0.91))
         for n, rect, (left, top, width, height) in zip(numbers, rects, tiles):
             if not detail:
                 zoom = min(width / rect.width, height / rect.height)
             pix = doc[n - 1].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom))
-            _place(canvas, pix, left, top, n, n in flagged, corner, scale)
+            _place(canvas, pix, left, top, (labels or {}).get(n,n), n in flagged, corner, scale)
             for issue in regions.get(n, []):
                 box = pymupdf.Rect(issue["bbox_pt"])
                 box = (box + (-2, -2, 2, 2)) & rect
@@ -104,6 +105,8 @@ def _save_image(doc, numbers, flagged, target, corner, regions, *, detail=False,
                 if not frame.is_empty:
                     color = (0.86, 0.06, 0.10) if issue["code"] == "W309" else (0.9, 0.43, 0.0)
                     canvas.draw_rect(frame, width=max(1, zoom * .85), color=color)
+        if footer:
+            canvas.insert_text((5,h+16), footer, fontsize=min(12, (w-10)/max(1,len(footer)) * 1.6))
         canvas.get_pixmap().save(str(target))
     return w * h
 
@@ -117,7 +120,9 @@ def _crop(page, issue, target):
         return None
     # Keep nearby baselines and space outside the relevant margin. Show the
     # full table row and adjacent rows for a matched formula.
-    if issue["code"] in ("W310", "W314", "W317", "W318", "W319"):
+    if issue["code"] == "W322":
+        clip = (visible + (-20, -4, 20, 5)) & paper
+    elif issue["code"] in ("W310", "W314", "W317", "W318", "W319"):
         clip = pymupdf.Rect(0, box.y0 - 85, paper.width, box.y1 + 85) & paper
     else:
         clip = (visible + (-68, -60, 68, 60)) & paper
@@ -130,7 +135,15 @@ def _crop(page, issue, target):
         clipped = issue["code"] == "W309"
         color = (0.86, 0.06, 0.10) if clipped else (0.9, 0.43, 0.0)
         frame = ((visible * transform) + (-2, -2, 2, 2)) & canvas.rect
-        canvas.draw_rect(frame, color=color, width=2)
+        if issue["code"] == "W322":
+            for mark in issue["marks"]:
+                region = (pymupdf.Rect(mark["bbox_pt"]) * transform) + (-3, -3, 3, 3)
+                color = (.85, .08, .08) if mark["lines"] >= 3 else (.97, .72, 0)
+                canvas.draw_rect(region, color=color, width=2.5)
+                canvas.insert_text((max(1, region.x0-14), region.y0+14), str(mark["lines"]),
+                                   fontsize=15, fontname="hebo", color=color)
+        else:
+            canvas.draw_rect(frame, color=color, width=2)
         if "boundary_pt" in issue:
             vertical = issue["edge"] in "左右"
             pos = issue["boundary_pt"] * zoom - (pix.x if vertical else pix.y)
@@ -187,10 +200,17 @@ def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
     issues = inspect_pages(doc, layout)
     flagged, regions = {}, {}
     for issue in issues:
+        if issue["code"] == "W322":
+            for number, area in issue["evidence"].items():
+                regions.setdefault(int(number), []).append(dict(code="W322", parent=issue, **area))
+                flagged.setdefault(int(number), []).append("W322")
+            continue
         if issue.get("severity") == "info":
             continue
         if issue.get("bbox_pt") and len(issue["bbox_pt"]) == 4:
             regions.setdefault(issue["page"], []).append(issue)
+        for n in issue.get("affected_pages", [])[1:]:
+            flagged.setdefault(n, []).append(issue["code"])
         for key in ("page", "related_page"):
             if key in issue:
                 flagged.setdefault(issue[key], []).append(issue["code"])
@@ -229,6 +249,15 @@ def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
                 record["crops"].append(crop)
             else:
                 record["crop_fallback"] = True
+                record["crop_failure"] = "区域无法裁剪，改用高清整页"
+            if issue.get("parent"):
+                parent = issue["parent"]
+                if not crop or not path.is_file():
+                    parent.update(crop_fallback=True, evidence_incomplete=True, reason=record["crop_failure"])
+                else:
+                    crop["table"] = parent["table"]
+                parent.setdefault("artifact_paths", []).append(str(path if crop and path.is_file() else target))
+                parent["artifact_path"] = parent["artifact_paths"][0]
         details.append(dict(page=n, path=str(target), codes=flagged.get(n, []),
                             crops=record["crops"], pixels=pixels))
     if any(row.get("crop_fallback") for row in pages.values()):
@@ -257,7 +286,7 @@ def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
                   pending_pixels=sum(i["pixels"] for i in images),
                   elapsed_seconds=round(time.monotonic()-started, 3))
     if index is not None:
-        index.update(report)
+        index.update(report, table_review=layout.get("table_review"))
     return overviews, details, issues
 
 
@@ -354,10 +383,14 @@ def index_pages(doc, overviews, details, issues, layout):
         pix = page.get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5), alpha=False)
         digest = hashlib.sha256(f"{pix.width}x{pix.height}:".encode())
         digest.update(pix.samples_mv)
-        warnings = [d for d in issues if n in (d["page"], d.get("related_page"))]
+        flow = layout.get("flow", [])
+        body = flow[n-1]["body_pt"] if flow else list(page.rect)
+        body_pix = page.get_pixmap(clip=(0, body[1], page.rect.width, body[3]))
+        warnings = [d for d in issues if n in (d["page"], d.get("related_page")) or n in d.get("affected_pages", [])]
         relative, offsets = _relative(warnings, n)
         detail = zooms.get(n, {})
-        pages[str(n)] = dict(overview=sheets.get(n), detail=detail.get("path"), sha256=digest.hexdigest(),
+        pages[str(n)] = dict(body_sha256=hashlib.sha256(body_pix.samples_mv).hexdigest(),
+                             width=page.rect.width, height=page.rect.height, overview=sheets.get(n), detail=detail.get("path"), sha256=digest.hexdigest(),
                              crops=detail.get("crops", []), warnings_sha256=_signature(warnings),
                              relative_warnings_sha256=relative, related_offsets=offsets,
                              codes=[d["code"] for d in warnings if d.get("severity") != "info"], reviewed=False)
@@ -380,3 +413,56 @@ def _classify(pages, layout):
     added, removed = _unpaired(matches, len(old), len(pages))
     return dict(page_map=pages, changed_pages=changed, removed_pages=removed, reused_pages=reused,
                 pending_pages=pending, page_shift=shifts, new_pages=added)
+
+
+def interval(before, after, boundary, directory, pdf=None):
+    """One sheet. Reuse original overview tiles for rollback without retaining a PDF."""
+    from difflib import SequenceMatcher
+    old, new = before["review"]["page_map"], after["review"]["page_map"]
+    def keys(pages):
+        return [(pages[str(i)]["body_sha256"], pages[str(i)]["relative_warnings_sha256"])
+                for i in range(1,len(pages)+1)]
+    mapping, affected, changed, removed = {}, set(), set(), []
+    for kind, a, b, c, d in SequenceMatcher(None, keys(old), keys(new), autojunk=False).get_opcodes():
+        mapping.update({i:j for i,j in zip(range(a+1,b+1),range(c+1,d+1))})
+        if kind != "equal":
+            affected.update(range(a+1,b+1))
+            changed.update(range(c+1,d+1))
+            removed.extend(range(a+1+min(b-a,d-c),b+1))
+    for n in boundary:
+        affected.add(min(n,len(old)))
+        changed.add(mapping.get(n,min(n,len(new))))
+    first, last = min(changed), max(changed)
+    numbers = range(first,last+1)
+    name = "optimize" if pdf else "restore"
+    target = directory / f"{name}-{first:03d}-{last:03d}.png"
+    flags = {n for n in numbers if new[str(n)]["codes"]}
+    labels = {j:f"{i}>{j}" for i,j in mapping.items() if i!=j}
+    footer = "Removed pages " + ", ".join(map(str, removed)) if removed else None
+    if pdf:
+        with pymupdf.open(pdf) as doc:
+            _save_image(doc, numbers, flags, target, "left", {}, quality="low", labels=labels, footer=footer)
+    else:
+        with pymupdf.open() as doc:
+            for group in after["review"]["overviews"]:
+                nums = range(group["first_page"],group["last_page"]+1)
+                if not set(nums).intersection(numbers):
+                    continue
+                path = Path(group["path"])
+                if path.parent != Path(after["log"]).parent or path.is_symlink():
+                    raise ValueError("基准总览路径无效")
+                with pymupdf.open(path) as image:
+                    rects = [pymupdf.Rect(0,0,new[str(i)]["width"],new[str(i)]["height"]) for i in nums]
+                    w,h,tiles = _overview_layout(rects,group["quality"])
+                    for n,rect,(x,y,tw,th) in zip(nums,rects,tiles):
+                        if n not in numbers:
+                            continue
+                        page = doc.new_page(width=rect.width, height=rect.height)
+                        clip = pymupdf.Rect(x,y,x+tw,y+th)*pymupdf.Rect(0,0,w,h).torect(image[0].rect)
+                        page.insert_image(page.rect,pixmap=image[0].get_pixmap(clip=clip))
+            if len(doc) != len(numbers):
+                raise ValueError("基准预览不完整")
+            _save_image(doc, range(1,len(doc)+1), {n-first+1 for n in flags}, target, "left", {}, quality="low",
+                        labels={i:n for i,n in enumerate(numbers,1)}, footer=footer)
+    return dict(path=str(target),quality="low",old_range=[min(affected),max(affected)],new_range=[first,last],
+                page_map=mapping, removed_pages=removed, reviewed=False)

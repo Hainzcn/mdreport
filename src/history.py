@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 RUN = re.compile(r"run-[a-z0-9_]{8}")
-IMAGE = re.compile(r"(?:overview(?:-\d+-\d+)?|page-\d+|crop-\d+-\d+-[WI]\d+)\.png")
+IMAGE = re.compile(r"(?:(?:optimize|restore)-\d+-\d+|overview(?:-\d+-\d+)?|page-\d+|crop-\d+-\d+-[WI]\d+)\.png")
 POINTERS = ("latest_build.json", "latest_review.json")
 
 
@@ -151,6 +151,11 @@ def inventory(directory, md, out):
             if path.parent != directory or not IMAGE.fullmatch(path.name):
                 raise ValueError("预览路径无效")
             files.add(path)
+    for image in data.get("optimization_images", []):
+        path = Path(image)
+        if path.parent != directory or not IMAGE.fullmatch(path.name):
+            raise ValueError("区间复核图路径无效")
+        files.add(path)
     if set(directory.iterdir()) != files:
         raise ValueError("有活动复核、未知文件或缺失文件")
     if any(linked(p) or not p.is_file() or p.stat().st_nlink != 1 or p == md for p in files):
@@ -170,6 +175,15 @@ def clean(md, out, keep, dry):
         return result
     with locked(parent):
         protected = {}
+        if (parent / "publication.json").exists():
+            raise ValueError("存在未完成发布，请先重新运行 optimize 恢复")
+        state = parent / "optimization.json"
+        if state.exists():
+            for item in read(state)["stack"]:
+                for name in ("base", "active"):
+                    if not RUN.fullmatch(item[name]):
+                        raise ValueError("优化记录无效")
+                    protected.setdefault(parent / item[name], []).append("可撤回优化")
         for name in POINTERS:
             path = parent / name
             if path.exists() or linked(path):

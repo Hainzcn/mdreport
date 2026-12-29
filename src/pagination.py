@@ -9,9 +9,9 @@ import unicodedata
 import pymupdf
 
 if __package__:
-    from . import review_config
+    from . import review_config, table_review
 else:
-    import review_config
+    import review_config, table_review
 
 
 def _key(text):
@@ -462,7 +462,7 @@ def _table_evidence(layout, pages):
     for table in tables:
         number = table["number"]
         rows = [tuple(map(_key, row)) for row in table["rows"]]
-        if len(rows) < 2 or not all(rows[0]):
+        if table.get("merged") or not table["widths"] or len(rows) < 2 or not all(rows[0]):
             continue
         bounds = list(accumulate(w/20 for w in table["widths"]))
         positions = defaultdict(list)
@@ -552,6 +552,48 @@ def _table_evidence(layout, pages):
                            message=f"表 {number} 从第 {i+1} 行续排，本页疑似缺少表头，请对照前页。")
 
 
+def _locate_figures(figures, placed, rows):
+    # Only accept a unique order-preserving mapping. Reused resources have
+    # distinct placements, while logos and decorative images may be extra.
+    def candidates(fig):
+        for i, (p, box, _) in enumerate(placed):
+            if (abs(box.width - fig["actual_width_cm"]*72/2.54) < 2 and
+                    abs(box.height - fig["actual_height_cm"]*72/2.54) < 2):
+                yield i
+    matches = [list(candidates(f)) for f in figures]
+    for order in (range(len(figures)), reversed(range(len(figures)))):
+        last = None
+        for i in order:
+            if last:
+                j, bound = last
+                matches[i] = [k for k in matches[i] if (k-bound)*(i-j) > 0]
+            if matches[i]:
+                last = i, min(matches[i]) if isinstance(order, range) else max(matches[i])
+    for fig, indexes in zip(figures, matches):
+        if len(indexes) != 1:
+            fig.update(adjustable=False, unavailable_reason="未唯一定位 PDF 插图")
+            continue
+        page, box, pixels = placed[indexes[0]]
+        fig.update(page=page, bbox_pt=[round(v, 2) for v in box], pdf_height_cm=box.height*2.54/72,
+                   effective_dpi=round(pixels * 72 / box.width, 1))
+        bottom = box.y1
+        caption = _key(fig.get("caption", ""))
+        if caption:
+            text = ""
+            for b, t in rows[page-1]["lines"]:
+                if b[1] < box.y1-3:
+                    continue
+                if b[1] > bottom+30 or not caption.startswith(text+t):
+                    break
+                text += t
+                bottom = b[3]
+                if text == caption:
+                    break
+            if text != caption:
+                fig.update(adjustable=False, unavailable_reason="题注未在图下可靠定位")
+        fig["block_bottom_pt"] = round(bottom, 2)
+
+
 def inspect_pages(doc, layout):
     """Return independent findings; a split pair refers to both affected pages."""
     def labels(key):
@@ -567,6 +609,7 @@ def inspect_pages(doc, layout):
     for _, title, number in doc.get_toc():
         outline.setdefault(number, {})[_key(title)] = title
     issues = []
+    placed = []
     previous_images = []
     previous_lines = []
     formula_pages, table_pages = {}, {}
@@ -607,7 +650,13 @@ def inspect_pages(doc, layout):
         start = text
         if first == "heading":
             start = re.sub(r"^(?:[一二三四五六七八九十百]+、|\d+(?:\.\d+){1,2})", "", text)
-        rows.append(dict(bottom_blank_ratio=_blank_ratio(page, body, pictures),
+        for obj in page.get_image_info():
+            box = pymupdf.Rect(obj["bbox"]) * page.rotation_matrix
+            if box.intersects(body):
+                placed.append((n, box, obj["width"]))
+        rows.append(dict(body_pt=[round(v, 2) for v in body],
+                         lines=[([round(v, 2) for v in b], _key(t)) for b,t in lines],
+                         bottom_blank_ratio=_blank_ratio(page, body, pictures),
                          skip=_front_matter(n, lines, pictures, layout, space),
                          landscape=page.rect.width > page.rect.height, first=first,
                          heading=_key(heading) if first == "heading" else "",
@@ -647,9 +696,23 @@ def inspect_pages(doc, layout):
         previous_images, previous_lines = pictures, lines
     layout["bottom_blank_ratios"] = [r["bottom_blank_ratio"] for r in rows]
     issues.extend(_spacing_issues(rows, layout, space))
+    if layout.get("figure_sizes"):
+        _locate_figures(layout["figure_sizes"], placed, rows)
+    protected = {**_break_pages(rows, layout), **_semantic_pages(rows, layout)}
+    for n, row in enumerate(rows, 1):
+        if row["references"] or row["skip"]:
+            protected[n] = row["skip"] or "references"
+            protected[n-1] = protected[n]
+        row["protected"] = protected.get(n)
+        # Only the leading baselines are needed for the next block estimate.
+        row["lines"] = row["lines"][:4]
+    layout["flow"] = rows
     layout["whitespace_exemptions"] = {str(n): r["skip"] for n, r in enumerate(rows, 1) if r["skip"]}
     issues.extend(_formula_pages(layout, formula_pages))
     issues.extend(_table_evidence(layout, table_pages))
+    issues.extend(table_review.inspect(layout, table_pages, settings.get("table", review_config.DEFAULTS["table"]), _key))
+    layout["quality_issues"] = [{k: d[k] for k in ("code", "page", "table", "row", "column", "label", "edge", "kind")
+                                 if k in d} for d in issues]
     visible = []
     for item in issues:
         level = review_config.level(layout, item["code"])

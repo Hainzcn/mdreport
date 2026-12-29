@@ -29,6 +29,12 @@ class SkillTest(unittest.TestCase):
     def setUp(self):
         # Renderer fixtures must not launch desktop Word on Windows.
         word = patch("page_cache.word_available", return_value=False)
+        probe = patch("environment.probe", return_value={"version": "test"})
+        probe.start()
+        self.addCleanup(probe.stop)
+        registered = patch("environment.word_registered", return_value=False)
+        registered.start()
+        self.addCleanup(registered.stop)
         word.start()
         self.addCleanup(word.stop)
         self.work = TemporaryDirectory(prefix="报告 测试 ")
@@ -81,8 +87,8 @@ class SkillTest(unittest.TestCase):
     def test_no_renderer(self):
         profile = mdreport.load_profile(self.skill / "assets/profiles/default.yaml")
         with patch("rendering.find_soffice", return_value=None), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            self.assertEqual(mdreport.cmd_build(self.md, self.docx, profile, do_pdf=True), 2)
-        self.assertTrue(zipfile.is_zipfile(self.docx))
+            self.assertEqual(mdreport.cmd_build(self.md, self.docx, profile, do_pdf=True), 1)
+        self.assertFalse(self.docx.exists())
         self.assertFalse(self.docx.with_suffix(".pdf").exists())
 
     def test_word_without_libreoffice(self):
@@ -138,9 +144,9 @@ class SkillTest(unittest.TestCase):
         self.assertEqual(Path(args[5]), self.skill/"assets/profiles/academic.yaml")
         if os.name == "nt":
             self.assertIn("& 'a''b' 'c d'", mdreport.shell_command(["a'b", "c d"]))
-        with patch.object(mdreport, "find_soffice", return_value=None), redirect_stdout(io.StringIO()) as out:
+        with patch("rendering.find_soffice", return_value=None), redirect_stdout(io.StringIO()) as out:
             mdreport.cmd_doctor(self.profile, True)
-        self.assertEqual(json.loads(out.getvalue())["recommended_argv"][2:], ["build", "报告.md"])
+        self.assertEqual(json.loads(out.getvalue())["diagnostics"][0]["code"], "E205")
 
     def test_doctor_without_python_packages(self):
         proc = subprocess.run([sys.executable, "-S", self.entry, "doctor", "--json"],
@@ -187,16 +193,14 @@ class SkillTest(unittest.TestCase):
         self.assertEqual(code, status, stream.getvalue())
         return json.loads(stream.getvalue())
 
-    def test_optional_review_without_renderer(self):
+    def test_required_renderer(self):
         with patch("rendering.find_soffice", return_value=None):
-            preview = self.build_json()
-            partial = self.build_json(status=2, do_pdf=True)
-        self.assertEqual(preview["status"], "ok")
-        self.assertEqual(partial["status"], "partial")
+            preview = self.build_json(status=1)
+            partial = self.build_json(status=1, do_pdf=True)
         for data in (preview, partial):
-            self.assertEqual(data["review"]["status"], "unavailable")
+            self.assertEqual(data["diagnostics"][0]["code"], "E205")
             self.assertFalse(data["review"]["overviews"])
-            self.assertTrue(Path(data["docx"]).is_file())
+            self.assertIsNone(data["docx"])
             self.assertIsNone(data["pdf"])
 
     def test_no_pymupdf(self):
@@ -289,7 +293,7 @@ class SkillTest(unittest.TestCase):
             self.assertEqual(Path(image["path"]).parent, Path(data["log"]).parent)
         self.assertEqual(list(self.md.parent.rglob("*.pdf")), [existing])
         with patch("rendering.find_soffice", return_value=None):
-            retry = self.build_json()
+            retry = self.build_json(status=1)
         self.assertNotEqual(data["log"], retry["log"])
         self.assertFalse(retry["review"]["overviews"])
         self.assertFalse(retry["review"]["details"])
