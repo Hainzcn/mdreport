@@ -1,6 +1,6 @@
 """Count only complete DOCX cell strings found in the rendered column stream."""
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import accumulate, islice
 
 import pymupdf
@@ -226,7 +226,8 @@ def inspect(layout, pages, opts, key, doc=None):
         maximum = max((c["lines"] for c in measured), default=None)
         stats = dict(table=number, total_cells=sum(map(len, table["rows"])), measured_cells=len(measured),
                      wrapped_cells=len(wrapped), max_lines=maximum)
-        coverage["tables"].append(dict(**stats, unknown=unknown, cells=measured))
+        coverage["tables"].append(dict(**stats, unknown=unknown, cells=measured, pages={},
+            line_counts=dict(Counter(str(c["lines"]) for c in measured)), risk_cells=0, unlocated=[]))
         if unknown:
             coverage["status"] = "partial"
         if not wrapped:
@@ -257,3 +258,39 @@ def inspect(layout, pages, opts, key, doc=None):
                    affected_pages=list(map(int, evidence)), suggested_fix=action,
                    message=f"表 {number} 有 {len(wrapped)} 格折行，最多 {maximum} 行。"
                            f"首处第 {first['row']} 行第 {first['column']} 列。{action}")
+
+def associate(layout, issues, pages):
+    """Keep one source diagnostic per logical cell, with independent physical boxes."""
+    tables = {t["table"]: t for t in layout["table_review"]["tables"]}
+    risks = {(r["table"], r["row"], r["column"]): r for r in layout.get("diagnostics", [])
+             if r["code"] == "W317"}
+    located = {(d["table"], d["row"], d["column"]): d for d in issues if d["code"] == "W317"}
+    measured = {(n, c["row"], c["column"]): c for n,t in tables.items() for c in t["cells"]}
+    regions = {t["number"]: t.get("region_pt", {}) for t in layout.get("tables", [])}
+    for key, risk in risks.items():
+        number, row, col = key
+        table = tables.get(number)
+        if table:
+            table["risk_cells"] += 1
+        cell = measured.get(key)
+        item = located.get(key)
+        if item is None:
+            if not cell:
+                if table:
+                    table["unlocated"].append(dict(row=row, column=col, line=risk.get("line"),
+                                                   reason="缺少可靠的行列定位依据"))
+                    layout["table_review"]["status"] = "partial"
+                continue
+            item = dict(risk, page=cell["page"], bbox_pt=cell["boxes"][str(cell["page"])])
+            issues.append(item)
+        boxes = cell["boxes"] if cell and cell["page"] == item["page"] else {str(item["page"]): item["bbox_pt"]}
+        item.update(affected_pages=list(map(int, boxes)), evidence={})
+        for page, box in boxes.items():
+            body = pages[int(page)][0]
+            region = pymupdf.Rect(regions.get(number, {}).get(page, box)) | pymupdf.Rect(box)
+            parts = regions.get(number, {})
+            top = region.y0 - (4 if page in parts else 25)
+            if parts and int(page) > min(map(int,parts)) and region.y0-body.y0 < 120:
+                top = body.y0
+            item["evidence"][page] = dict(bbox_pt=[body.x0, max(top,body.y0),body.x1,region.y1+3],
+                                          marks=[dict(bbox_pt=box, risk=True, row=row, column=col)])

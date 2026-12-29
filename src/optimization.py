@@ -128,6 +128,10 @@ def recommend(data):
             continue
         ident = "gap-%02d" % issue["page"]
         issue.update(issue_id=ident, base_run=run)
+        if trace.get("temporary_cover_values"):
+            issue.update(status="unavailable", schemes=[],
+                         unavailable_reason="临时封面值未写入日志，请将原值放入项目配置并按原参数重新 build --review 后试排。")
+            continue
         propose(issue, trace)
         if issue.get("schemes"):
             issue["status"] = "estimated"

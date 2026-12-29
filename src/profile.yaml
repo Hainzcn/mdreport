@@ -34,6 +34,7 @@ pagination:
   page_before_titles: [参考文献, References, 附录, Appendix, 致谢, Acknowledgments, Acknowledgements]
 
 numbering:
+  caption_number_mode: keep  # auto 按出现顺序编号
   captions: continuous       # chapter 按有编号的标题一重置为 图 5-1、表 5-1
   enabled: true            # Word 标题 1～3 自动编号为 一、 / 1.1 / 1.1.1
   unnumbered_titles: [摘要, Abstract, 附录, Appendix, 参考文献, References, 致谢, 目录]

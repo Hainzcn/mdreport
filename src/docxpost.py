@@ -826,6 +826,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
     fields = word_fields.WordFields(doc, body, blocks, [
         i for i, (_, _, kind, xml) in enumerate(blocks)
         if kind == "p" and (book.name(get_pstyle(xml)) or "").lower() == "bibliography"])
+    fields.auto = layout.get("caption_number_mode") == "auto"
     ordinary_ids = set()
     bullet_id, bullet_em = None, 220
 
@@ -938,6 +939,9 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
                     p, label = numbers.apply(p, new_level, label)
                 page_headings[s] = (new_level, title, label, mode)
                 fields.heading(p, label)
+                if fields.auto and new_level == 1:
+                    appendix = word_fields.references_index.APPENDIX.match(title)
+                    fields.appendix = appendix[1].upper() if appendix else None
                 if chapter_captions and new_level == 1:
                     p = fields.chapter_heading(p, numbers.counts[0] if numbers.active[0] else None)
                 original_anchor = word_fields.ANCHOR.search(p)
@@ -1101,6 +1105,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
     stats["toc_entries"] = len(toc_entries)
     for table in layout["tables"]:
         table["caption"] = layout.get("table_labels", {}).get(table["number"])
+    word_fields.references_index.record_bookmarks(layout.get("objects", []), fields.targets)
     resolved = [(s, e, kind, fields.links(xml)) for s, e, kind, xml in out_blocks]
     new_body = page_breaks.apply(resolved, body, page_headings, "" if has_cover else toc, -1 if has_cover else toc_after,
                                  cfg.get("pagination", page_breaks.DEFAULTS), layout)

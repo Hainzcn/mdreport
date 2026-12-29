@@ -34,6 +34,7 @@ import review_config  # noqa: E402
 import page_breaks  # noqa: E402
 import profiles  # noqa: E402
 import publishing  # noqa: E402
+import anchors
 import source_checks  # noqa: E402
 import word_fields  # noqa: E402
 import page_cache  # noqa: E402
@@ -235,6 +236,8 @@ def load_profile(path: Path, parents=(), *, user=None, themes=None) -> dict:
     fg = raw.get("figure", {})
     code = raw.get("code", {})
     numbering = raw.get("numbering", {})
+    if numbering.get("caption_number_mode", "keep") not in ("keep", "auto"):
+        raise BuildError("E201", "numbering.caption_number_mode 请填写 keep 或 auto")
     excluded = numbering.get("unnumbered_titles", [])
     if not isinstance(numbering.get("enabled", True), bool):
         raise BuildError("E201", "numbering.enabled 请填写 true 或 false")
@@ -349,7 +352,6 @@ def run_pandoc(md: Path, out: Path, ref: Path, raw: dict, result: Result):
             cmd[cmd.index("--resource-path")+1] = os.pathsep.join((str(folder), str(md.parent)))
         r = subprocess.run(cmd, capture_output=True, input=text.encode("utf8") if text is not None else None)
     messages = r.stderr.decode("utf-8", "replace").strip()
-    result.trace["pandoc"] = dict(returncode=r.returncode, stderr=messages)
     other = []
     for message in messages.splitlines():
         if not message.startswith("MDREPORT_NOTE "):
@@ -367,8 +369,18 @@ def run_pandoc(md: Path, out: Path, ref: Path, raw: dict, result: Result):
             continue
         problem = {"duplicate_anchor": "重复的交叉引用标识", "unresolved_ref": "未找到交叉引用",
                    "empty_label": "请填写引用的显示文字"}[kind]
+        lines = result.layout.get("link_lines", {}).get(key)
+        if kind == "duplicate_anchor":
+            locations = result.layout.get("definition_lines", {}).get(key, [])
+            if len(locations) > 1:
+                note.update(first_line=locations[0], line=locations[-1])
+            elif locations:
+                note.update(line=locations[0])
+        elif lines:
+            note.update(line=lines[0], lines=lines)
         result.issue("E105", f"{problem} #{key}，请核对标识和显示文字。", suggested_fix="核对目标标识、唯一性和显示文字。", **note)
     messages = "\n".join(other)
+    result.trace["pandoc"] = dict(returncode=r.returncode, stderr=messages)
     publishing.conversion_errors(messages, r.returncode, result.layout)
     if not r.returncode:
         result.layout["checks_complete"] = True
@@ -389,7 +401,11 @@ def parse_md(md: Path, cfg: dict, result: Result):
         text = md.read_text(encoding="utf-8-sig")
     lines = text.splitlines()
     fences = {}
-    masked = source_checks.mask_blocks(lines, result, fences)
+    original = lines.copy()
+    markers = []
+    masked = source_checks.mask_blocks(lines, result, fences, markers)
+    if markers:
+        anchors.normalize(lines, masked, markers, result)
     for line in fences:
         try:
             masked[line-1] = source_checks.diagram_image(lines[line-1], line)
@@ -410,22 +426,20 @@ def parse_md(md: Path, cfg: dict, result: Result):
             path = re.sub(r"""\s+(?:"[^"]*"|'[^']*')$""", "", match[2].strip()).strip("<>")
             if not re.match(r"(?:https?://|data:)", path, re.I):
                 images.append((i, unquote(path)))
-    return dict(lines=lines, masked=masked, headings=headings, captions=captions, images=images, diagrams=fences)
+    return dict(lines=lines, original=original, masked=masked, headings=headings, captions=captions, images=images, diagrams=fences)
 
 
 def check_source(md: Path, prof: dict, result: Result):
     result.layout.setdefault("caption_numbering", prof["cfg"].get("numbering", {}).get("captions", "continuous"))
+    result.layout.setdefault("caption_number_mode", prof["cfg"].get("numbering", {}).get("caption_number_mode", "keep"))
     info = parse_md(md, prof["cfg"], result)
-    if result.layout.get("cover_config"):
+    if result.layout.get("cover_config") or result.layout.get("cover_enabled"):
         result.layout["review_settings"] = prof["review"]
-        path = Path(result.layout["cover_config"])
-        title = next((text for _, level, text in info["headings"] if level == 1), "")
-        if not prof["cfg"]["title_from_first_h1"]:
-            title = ""
-        cover.prepare(cover.read_yaml(path)["cover"], path.parent, prof, result, title)
+        cover.configure(md, info, prof, result, DEFAULT_READER)
     lines = info["lines"]
     reader = prof["raw"].get("pandoc", {}).get("from", DEFAULT_READER)
     source_checks.inspect_source(info, prof["cfg"], result, reader)
+    anchors.index(info, prof["cfg"], result)
     requests = result.layout["image_requests_all"]
     source_checks.suggest_citations(md, result)
     if result.layout.get("suggest_profiles"):
@@ -468,7 +482,7 @@ def check_source(md: Path, prof: dict, result: Result):
                          tables=len(ts), images=len(info["images"]), captions=len(caps))
     result.layout.setdefault("mermaid_theme", prof["mermaid_theme"])
     diagrams.prepare(md, lines, result)
-    if ("input_text" in result.layout or result.layout.get("diagram_images") or
+    if (result.layout.get("edited_lines") or "input_text" in result.layout or result.layout.get("diagram_images") or
             any(source_checks.RELATIVE.intersection(r["attributes"]) for r in requests)):
         result.layout["pandoc_text"] = source_checks.rewrite_images("\n".join(lines), requests)
     ok = not any(d["severity"] == "error" for d in result.diagnostics)
@@ -647,8 +661,10 @@ def cmd_build(md: Path, out: Path, prof=None, do_pdf=False, *, profile_path=DEFA
     result.layout.update(options or {})
     md, out = md.resolve(), out.absolute()
     result.trace["build_options"] = dict(
-        options={k: v for k,v in (options or {}).items() if k not in ("review_against", "reviewed_pages", "suggest_profiles")},
+        options={k: v for k,v in (options or {}).items() if k not in ("review_against", "reviewed_pages", "suggest_profiles", "cover_values")},
         bibliography=list(map(str, bibliography)), csl=str(csl) if csl else None, toc_depth=toc_depth)
+    if result.layout.get("cover_values"):
+        result.trace["temporary_cover_values"] = True
     if trial:
         result.layout.update(input_text=trial["text"], trial=True)
         result.trace["environment"] = trial["environment"]
@@ -868,6 +884,7 @@ def trial_profile(folder, mapping):
     build_docx(draft, output, load_profile(folder / "profile.yaml"), result, False)
     if not result.docx:
         raise BuildError("E204", "合成样稿试排失败，请核对样式映射和参考文档。")
+    comparison = style_analysis.compare(output, mapping)
     if (folder / "cover.yaml").exists():
         draft_result = Result("cover")
         profile = load_profile(folder / "profile.yaml")
@@ -875,7 +892,8 @@ def trial_profile(folder, mapping):
         preview = folder / "cover-preview.docx"
         cover.standalone(folder/"reference.docx", preview, draft_result.layout)
         validate_docx(preview, final=True)
-    return style_analysis.compare(output, mapping)
+        comparison["cover_diagnostics"] = draft_result.diagnostics
+    return comparison
 
 
 def standalone(args, project, options):
@@ -916,10 +934,10 @@ def standalone(args, project, options):
 
 def main():
     ap = argparse.ArgumentParser(prog="mdreport", description="Markdown → Word 报告导出")
-    ap.add_argument("--version", action="version", version="%(prog)s 2.14.0")
-    ap.add_argument("command", choices=["build", "optimize", "clean", "check", "pdf", "styles", "doctor", "profiles", "import-template", "set-default", "cover"])
-    ap.add_argument("target", nargs="?", help="build/check 传 md；pdf 传 docx；styles 可传模板")
-    ap.add_argument("-o", "--output", help="输出 docx 路径")
+    ap.add_argument("--version", action="version", version="%(prog)s 3.0.0")
+    ap.add_argument("command", choices=["build", "sync", "optimize", "clean", "check", "pdf", "styles", "doctor", "profiles", "import-template", "set-default", "cover"])
+    ap.add_argument("target", nargs="?", help="build/check/sync 传 md，pdf 传 docx，styles 可传模板")
+    ap.add_argument("-o", "--output", help="输出 DOCX 路径，sync 用同目录新 Markdown 路径")
     action = ap.add_mutually_exclusive_group()
     action.add_argument("--apply", choices=("A","B","C"), help="试排并应用留白方案")
     action.add_argument("--undo", action="store_true", help="离线恢复优化前的源稿和成品")
@@ -933,6 +951,11 @@ def main():
     ap.add_argument("--scope", choices=("user", "project"))
     ap.add_argument("--mode", choices=("faithful", "enhanced"))
     ap.add_argument("--extract-cover", action="store_true", help="尝试提取规则首页并清空填写值")
+    ap.add_argument("--cover", action="store_true", help="本次启用封面")
+    ap.add_argument("--no-cover", action="store_true", help="本次关闭封面")
+    ap.add_argument("--cover-template", help="本次使用指定布局并启用封面")
+    ap.add_argument("--cover-value", action="append", default=[], metavar="key=value", help="覆盖单个封面字段，可重复")
+    ap.add_argument("--cover-text", choices=("safe", "faithful"), help="提取固定标题的策略")
     ap.add_argument("--template", help="独立封面布局名或 YAML 路径")
     ap.add_argument("--blank", action="store_true", help="独立生成空白封面")
     ap.add_argument("--name", help="导入模板的项目名称")
@@ -947,6 +970,7 @@ def main():
     ap.add_argument("--page-cache", choices=("auto", "word", "libreoffice", "off"),
                     help="原生目录默认由 Word 更新，失败时保留空域；libreoffice 显式启用兼容目录缓存")
     ap.add_argument("--check-captions", action="store_true", help="检查相邻重复题注、重号、乱序和缺号")
+    ap.add_argument("--caption-number-mode", choices=("keep", "auto"), help="保留手写编号或按对象顺序编号")
     ap.add_argument("--caption-numbering", choices=("continuous", "chapter"),
                     help="图表题注按全文或按编号的标题一分别计数")
     ap.add_argument("--check-placeholders", action="store_true", help="统计待填项及附图占位")
@@ -970,9 +994,17 @@ def main():
     output.add_argument("--agent", action="store_true", help="精简构建结果与诊断")
     output.add_argument("--json", action="store_true", help="标准输出只返回一个 JSON 对象")
     a = ap.parse_args()
-    markdown = a.command in ("build", "check") and a.target and Path(a.target).suffix.lower() != ".docx"
+    markdown = a.command in ("build", "check", "sync") and a.target and Path(a.target).suffix.lower() != ".docx"
+    enable = a.cover or a.cover_template is not None or bool(a.cover_value)
+    if (enable or a.no_cover) and (not markdown or a.command == "sync"):
+        ap.error("本次封面参数仅适用于 Markdown 的 build 或 check")
+    if enable and a.no_cover:
+        ap.error("--no-cover 与其他封面参数互斥")
+    if a.cover_text and not a.extract_cover:
+        ap.error("--cover-text 需要 --extract-cover")
+    extract_review = a.command == "import-template" and a.extract_cover and a.review
     if a.no_project_config and not markdown and a.command not in ("cover", "profiles", "doctor"):
-        ap.error("--no-project-config 可用于 Markdown 的 build、check，以及 cover、doctor 和 profiles")
+        ap.error("--no-project-config 可用于 Markdown 的 build、check、sync，以及 cover、doctor 和 profiles")
     if a.no_toc and (a.command != "build" or a.toc or a.toc_depth):
         ap.error("--no-toc 仅用于 build，不能和 --toc 或 --toc-depth 同用")
     if a.command == "optimize":
@@ -988,14 +1020,17 @@ def main():
     if any(options.values()) and (a.command not in ("build", "check")
                                   or (a.target and Path(a.target).suffix.lower() == ".docx")):
         ap.error("--preflight、--check-escaping、--check-language 及题注、占位检查仅用于 Markdown 的 build 或 check")
-    if a.caption_numbering:
-        if a.command not in ("build", "check"):
-            ap.error("--caption-numbering 仅用于 build 或 check")
-        options["caption_numbering"] = a.caption_numbering
+    if a.caption_numbering or a.caption_number_mode:
+        if not markdown:
+            ap.error("题注编号策略仅用于 Markdown 的 build、check 或 sync")
+        if a.caption_numbering:
+            options["caption_numbering"] = a.caption_numbering
+        if a.caption_number_mode:
+            options["caption_number_mode"] = a.caption_number_mode
     if a.command != "build" and a.page_cache:
         ap.error("--page-cache 仅用于 build")
-    if a.renderer and a.command not in ("build", "pdf", "cover"):
-        ap.error("--renderer 仅用于 build、cover 或 pdf")
+    if a.renderer and not extract_review and a.command not in ("build", "pdf", "cover"):
+        ap.error("--renderer 仅用于 build、cover、pdf 或提取封面预览")
     if a.page_cache == "word" and a.renderer == "libreoffice":
         ap.error("请在同一引擎上更新页码和渲染")
     if a.page_cache == "libreoffice" and a.renderer == "word":
@@ -1009,7 +1044,7 @@ def main():
     if a.review_quality:
         a.review = True
         options["review_quality"] = a.review_quality
-    if a.command == "cover" and a.review_against:
+    if a.command != "build" and a.review_against:
         ap.error("--review-against 仅用于 build")
     if a.reviewed_pages and not a.review_against:
         ap.error("--reviewed-pages 需要 --review-against 指定上次构建日志")
@@ -1020,16 +1055,16 @@ def main():
         ap.error("--keep-runs 和 --dry-run 仅用于 clean")
     if a.command != "cover" and (a.template or a.blank):
         ap.error("--template 和 --blank 仅用于 cover")
-    if a.command != "build" and ((a.command != "cover" and (a.review or a.pdf)) or a.review_pages
-                                 or (a.output and a.command not in ("clean", "optimize", "cover"))
+    if a.command != "build" and ((a.command != "cover" and ((a.review and not extract_review) or a.pdf)) or a.review_pages
+                                 or (a.output and a.command not in ("clean", "optimize", "cover", "sync"))
                                  or a.rebuild_ref or a.toc or a.toc_depth):
-        ap.error("--toc、--toc-depth、--review、--review-quality、--review-pages、--pdf、-o 和 --rebuild-ref 仅用于 build")
-    if a.command not in ("build", "check") and (a.bibliography or a.csl):
-        ap.error("--bibliography 和 --csl 仅用于 build 或 check")
+        ap.error("请检查输出、目录或预览参数。导入时 --review 需要 --extract-cover，sync 只支持 -o 写入新稿。")
+    if a.command not in ("build", "check", "sync") and (a.bibliography or a.csl):
+        ap.error("--bibliography 和 --csl 仅用于 build、check 或 sync")
     if a.command != "import-template" and (a.name or a.mapping or a.confirm or a.scope or a.mode or a.extract_cover):
         ap.error("--name、--map、--scope、--mode、--extract-cover 和 --confirm 仅用于 import-template")
     explicit_profile = a.profile is not DEFAULT_PROFILE
-    project = a.project or (Path(a.target).resolve().parent if a.command in ("build", "check")
+    project = a.project or (Path(a.target).resolve().parent if a.command in ("build", "check", "sync")
                             and a.target else Path.cwd())
     try:
         if a.command == "set-default":
@@ -1044,6 +1079,11 @@ def main():
             return profiles.show(a.command, dict(default_profile=a.target, config=str(config)), a.json)
         if markdown or a.command in ("profiles", "doctor", "cover"):
             project_defaults(a, project, options)
+            if a.no_cover:
+                options.pop("cover_config", None)
+            if enable:
+                options.update(cover_enabled=True, cover_root=str(project.resolve()),
+                               cover_choice=a.cover_template, cover_values=cover.overrides(a.cover_value))
             if a.profile is DEFAULT_PROFILE and yaml is not None:
                 user, _ = user_preferences()
                 if "default_profile" in user:
@@ -1072,7 +1112,8 @@ def main():
             data = profiles.import_sample(Path(a.target), project, a.name, a.mapping, a.confirm,
                                           load_profile(DEFAULT_PROFILE)["raw"], validate_docx,
                                           trial=trial_profile, scope=a.scope or "project", mode=a.mode or "faithful",
-                                          extract_cover=a.extract_cover)
+                                          extract_cover=a.extract_cover, cover_text=a.cover_text or "safe",
+                                          review=a.review, renderer=options["renderer"])
             return profiles.show(a.command, data, a.json)
         if a.command == "styles":
             ref = Path(a.target) if a.target else ensure_reference(load_profile(a.profile)["raw"], inspect_only=True)
@@ -1117,8 +1158,12 @@ def main():
         return 0
     if a.command == "pdf":
         return cmd_pdf(target, mode, a.renderer or "auto")
-    if a.command == "check":
-        result = Result("check")
+    if a.command in ("check", "sync"):
+        result = Result(a.command)
+        if a.command == "sync":
+            if not markdown:
+                ap.error("sync 需要 Markdown 原稿")
+            options.pop("cover_config", None)
         result.layout.update(options)
         try:
             if target.suffix.lower() == ".docx":
@@ -1128,10 +1173,14 @@ def main():
                 for name in missing:
                     result.issue("E105", f"Word 域或内部链接指向已失效书签 {name}。", identifier=name, subtype="unresolved_ref")
                 return result.finish(int(bool(missing)), mode)
+            if a.command == "sync":
+                result.layout["input_text"] = target.read_bytes().decode("utf-8-sig")
             prof = configured_profile(a.profile, automatic=options.get("auto_profile"))
             publishing.options(target.resolve(), result, a.bibliography, a.csl)
             if check_source(target.resolve(), prof, result) and result.trace["publishing"]["pandoc_args"]:
                 run_pandoc(target.resolve(), None, None, prof["raw"], result)
+            if a.command == "sync" and not result.summary()["errors"]:
+                anchors.sync(target, a.output, result)
         except BuildError as exc:
             result.issue(exc.code, str(exc))
         except FILE_ERRORS as exc:

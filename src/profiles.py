@@ -209,7 +209,7 @@ def inspect_sample(path, overrides=()):
 
 
 def import_sample(sample, root, name, overrides, confirm, default_config, validate,
-                  *, trial, scope="project", mode="faithful", extract_cover=False):
+                  *, trial, scope="project", mode="faithful", extract_cover=False, cover_text="safe", review=False, renderer="auto"):
     if not name or not re.fullmatch(r"[\w-]{1,64}", name) or name.casefold() in BUNDLED:
         raise BuildError("E204", "请用 --name 指定新的模板名（1～64 个字母、数字、汉字、下划线或短横线）。")
     dest = (user_dir() if scope == "user" else project_dir(root)) / name
@@ -253,10 +253,16 @@ def import_sample(sample, root, name, overrides, confirm, default_config, valida
                 from . import cover
             else:
                 import cover
-            info["cover"] = cover.extract(sample, folder)
+            info["cover"] = cover.extract(sample, folder, cover_text)
         info["trial"] = trial(folder, info["mapping"])
         if "cover" in info and info["cover"]["status"] == "extracted":
-            info["cover"]["preview"] = "cover-preview.docx" if confirm else None
+            item = info["cover"]
+            info["diagnostics"].extend(info["trial"].get("cover_diagnostics", []))
+            item["preview"] = str((dest/"cover-preview.docx").resolve()) if confirm else None
+            if review:
+                cover.preview(folder/"cover-preview.docx", item, renderer)
+                if item["review"]["status"] == "overflow" and not any(d["code"] == "W512" for d in info["diagnostics"]):
+                    info["diagnostics"].append(dict(code="W512", message="封面占用多页，请核对所有预览图。"))
         if info["trial"]["differences"]:
             info["diagnostics"].append(dict(code="W502", message="试排有效格式存在差异，请查看 trial.differences。"))
         if confirm:

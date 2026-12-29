@@ -264,3 +264,118 @@ class Presets(unittest.TestCase):
         self.assertEqual(front(1, ["学院", "姓名"]), "cover")
         self.assertEqual(front(2, ["目录", "一、原理.....1"]), "toc")
         self.assertIsNone(front(3, ["一、原理", "正文"]))
+
+    def test_detached_covers(self):
+        self.configure(values=dict(author="匿名甲", student_id="00072"))
+        sample = self.call("build", self.md)["docx"]
+        config, source = self.config.read_bytes(), self.md.read_bytes()
+        for scope in ("project","user"):
+            imported = self.call("import-template", sample, "--name", "同名", "--scope", scope,
+                                 "--confirm", "--extract-cover")
+            layout = Path(imported["profile"]).with_name("cover.yaml")
+            self.assertNotIn("匿名甲", layout.read_text(encoding="utf8"))
+            blocks = yaml.safe_load(layout.read_text(encoding="utf8"))["blocks"]
+            group, = [b for b in blocks if b["type"] == "field_group"]
+            self.assertEqual(len(group["fields"]), 5)
+            data = self.call("check", self.md, "--profile", "default", "--no-project-config",
+                             "--cover-template", scope+":同名")
+            self.assertEqual(Path(data["cover"]["template"]), layout)
+            self.assertEqual(data["cover"]["source"], {"scope":scope, "type":"companion"})
+        self.assertEqual(self.call("check",self.md,"--cover-template","同名")["cover"]["source"]["scope"], "project")
+        dest = self.work/".mdreport/covers/同名.yaml"
+        dest.parent.mkdir()
+        dest.write_text("blocks: []",encoding="utf8")
+        self.call("check", self.md, "--cover-template", "同名", status=1)
+        data = self.call("build", self.md, "--cover-template", "user:同名", "--cover-value", "student_id=0001=02")
+        self.assertIn("0001=02", "".join(self.document(data).itertext()))
+        sections = list(self.document(data).iter(W+"sectPr"))
+        self.assertEqual(sections[-1].find(W+"pgNumType").get(W+"start"), "1")
+        self.assertNotIn("0001=02", Path(data["log"]).read_text(encoding="utf8"))
+        self.assertNotIn("cover", self.call("check", self.md, "--no-cover"))
+        self.call("check", self.md, "--cover-value", "author=A", "--cover-value", "author=B", status=1)
+        self.assertEqual((config,source), (self.config.read_bytes(),self.md.read_bytes()))
+        self.configure(mode="blank")
+        self.call("check", self.md, "--cover-value", "author=A", status=1)
+
+    def test_title_and_metadata(self):
+        for br in ("<br>", "<br/>", "<br />"):
+            self.md.write_text(f"# **测量**{br}副标题 {{#test}}\n\n班级：示例班 ｜ 学号：00023\n\n"
+                               "## 摘要\n\n姓名：不迁移\n\n见[题目](#test)。", encoding="utf8")
+            data = self.call("check", self.md, "--cover", "--preflight")
+            self.assertEqual([d["line"] for d in data["diagnostics"] if d["code"]=="W516"],[3])
+            self.configure(metadata_policy="move")
+            data = self.call("build", self.md, "--preflight")
+            self.assertTrue(data["cover"]["title_consumed"])
+            self.assertEqual(data["cover"]["metadata_moved"], [3])
+            text = "".join(self.document(data).itertext())
+            self.assertEqual(text.count("副标题"),1)
+            self.assertNotIn("班级：",text)
+            self.assertIn("姓名：不迁移",text)
+            self.configure(metadata_policy="move", values={"class":"不同班"}, subtitle_policy="body")
+            data = self.call("build", self.md, "--preflight")
+            self.assertEqual(data["cover"]["metadata_moved"], [])
+            self.assertIn("班级：", "".join(self.document(data).itertext()))
+            self.configure(title_part="full")
+            data = self.call("build", self.md)
+            self.assertIn("测量 副标题", "".join(self.document(data).itertext()))
+        self.md.write_text("# 题目 $x=2$\n\n## 摘要\n\n段落",encoding="utf8")
+        data = self.call("build", self.md)
+        self.assertIn("I515", [d["code"] for d in data["diagnostics"]])
+        self.assertEqual("".join(self.document(data).itertext()).count("题目"),1)
+
+    @unittest.skipUnless(os.environ.get("MDREPORT_RENDER_TESTS") == "1", "需要 LibreOffice")
+    def test_writer_cover_page_total(self):
+        import pymupdf
+        self.md.write_text("# 测量报告\n\n## 摘要\n\n结果。", encoding="utf8")
+        data = self.call("build", self.md, "--cover", "--pdf", "--renderer", "libreoffice")
+        self.assertEqual(data["cover"]["body_page_start"], 1)
+        with ZipFile(data["docx"]) as doc:
+            self.assertIn(b" NUMPAGES ", doc.read("word/footer1.xml"))
+        with pymupdf.open(data["pdf"]) as pdf:
+            self.assertEqual(len(pdf), 2)
+            self.assertIn("第1页/共2页", "".join(pdf[1].get_text().split()))
+
+    def test_footnote_and_escaped_heading(self):
+        self.md.write_text("# 测量题目[^note]\n\n## 摘要\n\n结果。\n\n[^note]: 注释。",encoding="utf8")
+        data = self.call("build", self.md, "--cover")
+        self.assertIn("I515", [d["code"] for d in data["diagnostics"]])
+        text = "".join(self.document(data).itertext())
+        self.assertNotIn("[^note]",text)
+        self.assertEqual(text.count("测量题目"),1)
+        self.md.write_text("# 标题\\<标签\\>\n\n## 摘要\n\n文字。",encoding="utf8")
+        self.configure(body_page_start=4)
+        data = self.call("build", self.md)
+        self.assertTrue(data["cover"]["title_consumed"])
+        self.assertEqual(data["cover"]["body_page_start"],4)
+        self.assertIn("标题<标签>","".join(self.document(data).itertext()))
+
+    def test_safe_preview_and_spacing(self):
+        sample = self.root/"old.docx"
+        with ZipFile(self.ref) as src, ZipFile(sample, "w") as dst:
+            for name in src.namelist():
+                data = src.read(name)
+                if name == "word/document.xml":
+                    lines = ["课题名称：秘密课题","学院：秘密值", "专业：秘密值", "班级：秘密值","学号：0087215","姓名：秘密值"]
+                    body = ('<w:body><w:p/><w:p/><w:p><w:pPr><w:jc w:val="center"/></w:pPr>'
+                            '<w:r><w:rPr><w:spacing w:val="40"/></w:rPr><w:t>虚 构 大 学</w:t><w:br/>'
+                            '<w:br/><w:t>未知文字</w:t></w:r></w:p>'
+                            + "".join(f"<w:p><w:r><w:t>{t}</w:t></w:r></w:p>" for t in lines)
+                            + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
+                    data = data.replace(b"<w:body>",body.encode())
+                dst.writestr(name,data)
+        args = ("import-template",sample,"--name","预览","--extract-cover")
+        with patch("rendering._choose_pdf", side_effect=RuntimeError("缺渲染器")):
+            preview = self.call(*args,"--review")["cover"]
+        self.addCleanup(shutil.rmtree, preview["review"]["directory"])
+        self.assertEqual(preview["review"]["status"],"failed")
+        self.assertTrue(Path(preview["preview"]).is_file())
+        self.assertFalse((self.work/".mdreport/profiles/预览").exists())
+        self.assertNotIn("虚构大学","".join(self.document(dict(docx=preview["preview"])).itertext()))
+        self.assertTrue(preview["review_items"])
+        saved = self.call(*args,"--cover-text","faithful","--confirm")
+        layout = Path(saved["profile"]).with_name("cover.yaml").read_text(encoding="utf8")
+        self.assertIn("虚构大学",layout)
+        self.assertIn("character_spacing_pt: 2",layout)
+        self.assertEqual(layout.count("type: spacer"),2)
+        self.assertIn("field_group",layout)
+        self.assertNotRegex(layout+json.dumps(saved,ensure_ascii=False),"秘密|0087215|未知文字")

@@ -38,7 +38,7 @@ toc_depth: 3
 - `toc_depth` 接受 1～6，单独设置即启用目录，`toc: false` 可关闭。构建时 `--toc` 或 `--toc-depth 2` 可开启目录，`--no-toc` 可关闭。源稿检查不生成目录。
 - 跳过本次项目设置用 `--no-project-config`。配置无效时按 E201 修正。自动选用的模板须有现成的参考文档，不会自动执行额外的 Pandoc 参数或自定义读取器。确需这些功能时，检查模板及继承链后显式传入 `--profile`。
 
-- `cover` 用于[装配和定制封面](covers.md)。只有 `enabled: true` 时才会在报告中插入封面。
+- `cover` 用于[装配和定制封面](covers.md)。项目配置用 `enabled: true` 启用，按次选择用 `--cover-template`，本次关闭用 `--no-cover`。
 
 ## Mermaid 主题
 
@@ -115,13 +115,13 @@ python "./scripts/mdreport.py" build "D:/项目/报告.md" --profile 校内 --ag
 若用户希望以后在不同项目复用，选择 `--scope user`。预览与确认都会在临时目录中用匿名短稿试排。核对 `trial.differences`，尤其注意 W501 的样式歧义和 W502 的格式差异。预览不会发布预设。用户指定提取时，核对通过即可加 `--confirm` 保存。模板名只能含汉字、字母、数字、下划线和短横线。
 
 ~~~powershell
-python "./scripts/mdreport.py" import-template "D:/样板/旧报告.docx" --name 校内 --scope user --mode faithful --extract-cover --json
+python "./scripts/mdreport.py" import-template "D:/样板/旧报告.docx" --name 校内 --scope user --mode faithful --extract-cover --review --json
 python "./scripts/mdreport.py" import-template "D:/样板/旧报告.docx" --name 校内 --scope user --mode faithful --extract-cover --confirm --json
-python "./scripts/mdreport.py" build "D:/新项目/报告.md" --profile "user:校内" --review --agent
+python "./scripts/mdreport.py" build "D:/新项目/报告.md" --profile default --cover-template "user:校内" --review --agent
 ~~~
 
 - 新导入默认 `faithful`，保留命名样式、样式绑定的编号及表格样式，缺失编号不会自动补上。仍由导出器处理表格宽度、图片尺寸和分页。`--mode enhanced` 使用原有增强规则，如三级编号、列表缩进和三线表。旧预设沿用原配置。
-- 个人预设存放在 `~/.mdreport/profiles/校内/`，仅重建简单页眉页脚中的页码域。自定义样式名、编号文字仍需在共享前核查。仅要正文时省略 `--extract-cover`，提取规则首页见[封面指南](covers.md#从旧封面起步)。
+- 个人预设存放在 `~/.mdreport/profiles/校内/`，仅重建简单页眉页脚中的页码域。自定义样式名、编号文字仍需在共享前核查。示例用内置正文搭配个人封面。要同时复用正文，改用 `--profile "user:校内" --cover`。仅要正文时省略 `--extract-cover`，提取规则首页见[封面指南](covers.md#从旧封面起步)。
 - 优先级为命令行 `--profile`、项目 `profile`、个人 `default_profile`、内置 `default`。内置名保留。普通名称优先选择项目模板，再查个人目录。同名时用 `project:校内` 或 `user:校内` 明确选择。`profiles --project "D:/项目" --json` 显示选中项和路径。
 - 仅在用户要求设为个人默认时执行 `python "./scripts/mdreport.py" set-default "user:校内"`。恢复内置默认用 `set-default default`。保留复核和主题设置，行内映射等特殊写法可能被重新排版。单个项目只需在 `mdreport.yaml` 指定 `profile`。
 

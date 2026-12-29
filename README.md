@@ -46,7 +46,7 @@ flowchart LR
 ```
 ~~~
 
-也可使用 `![图 1　信号通路](AGC-feedback.mmd){#fig-1 width=15cm}`。代码块加题注、图宽和交叉引用的写法见[输入约定](skill/references/syntax.md#mermaid-图)。轻量版内置 Mermaid.js 13.0.0 的流程图、时序图、类图、状态图、实体关系图、甘特图、饼图和思维导图插件。
+也可使用 `![图 1　信号通路](AGC-feedback.mmd)<!--mdr:id=信号通路 width=15cm-->`。代码块加题注、图宽和交叉引用的写法见[输入约定](skill/references/syntax.md#mermaid-图)。轻量版内置 Mermaid.js 13.0.0 的流程图、时序图、类图、状态图、实体关系图、甘特图、饼图和思维导图插件。
 
 运行 `doctor` 核对可选依赖。用户无需安装 npm 包、浏览器或 Mermaid CLI。缺少依赖、图表类型不支持或语法有误时，E123 会指出位置，已有成品保持不变。若只需展示代码，请用 `text` 围栏。构建时图内典型字号估计小于 6 磅会报告 W323，建议对照预览核实。
 
@@ -242,13 +242,13 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 - **W306 / W308** 提示页尾标题或表题下未发现正文、图片或表格。使用 DOCX 段落样式、PDF 书签和渲染位置，排除页脚页码。
 - **W309 / W307** 分别表示超出纸面和超出版心，预览使用红框和橙框。先排查疑似裁切的 W309。同页多处越界分别输出局部图。W307 局部图中蓝色虚线标出版心边界，W309 红线标出纸面边界。JSON 给出 `priority`、`kind`、`region`、`edge`、`excess_pt` 和 `bbox_pt`。坐标原点为左上角，单位为磅。可定位时附附近文字和源行。
 - **W310** 表示公式预计无法放入单元格，提供表号、行列、所需与分配宽度。公式文字可唯一定位时裁剪所在行与相邻行。仅定位到页时回退至高清整页。没有可靠页码时按表号查总览，再用 `--review-pages` 放大。
-- **公式编号** 将 `[$v=s/t$]{#eq-speed}` 独占一段，正文写 `式[](#eq-speed)` 或 `[速度公式](#eq-speed)`。公式使用当前节的居中制表位，编号使用右对齐制表位，长公式预留不足时另行排号。编号使用 SEQ，引用使用带 `\h` 的 REF 域，正文中的编号可跳转并保持正文样式。按章编号与图表共用 `--caption-numbering chapter`。`--review` 在 `review.equations` 返回实测偏差，W314 附局部图，W315 表示无法定位。
+- **公式编号** 将 `$v=s/t$<!--mdr:id=速度公式-->` 独占一段，正文写 `[式(1)](#速度公式)` 或 `[速度公式](#速度公式)`。公式使用当前节的居中制表位，编号使用右对齐制表位，长公式预留不足时另行排号。编号使用 SEQ，引用使用带 `\h` 的 REF 域，正文中的编号可跳转并保持正文样式。按章编号与图表共用 `--caption-numbering chapter`。`--review` 在 `review.equations` 返回实测偏差，W314 附局部图，W315 表示无法定位。
 - **内部链接** 由 `build` 和 `check 成品.docx` 共用同一统计逻辑。统计正文 XML 中的书签超链接及 REF、PAGEREF 域。目录内的页码域随目录链接只计一次，仍检查目标书签。`fields` 包含其他域，不能当作链接数。
 - **原稿与版式** 通过 JSON 的 `diagnostics[].category` 区分（`source`、`layout`）。W115 保留行号、数量和提示，级别为 `info`，不会单独触发 `WITH WARNINGS`。
 - **题目试排** 可用 `python src/mdreport.py build report.md --fit-title --agent`。额外调用一次所选渲染引擎 并用 PyMuPDF 检测孤字，按半磅调整，最多缩小 2 磅。显式字号和手动换行优先。自动开启最终预览，仍有孤字时保留 W311。试排失败时保留原字号并提示 W407。
 - **配置建议** W311 可测得字号时、W312 受可放宽的配置上限限制时，输出可合并的 `suggested_yaml` 片段。I117 列出项目模板、同名 YAML 和以 profile 或 mdreport 为独立后缀的配置候选。传入 `--profile` 后不再推荐。
 - **W311** 提示题目末行孤立的汉字，排除显式换行。可在继承 `default` 的项目配置里设置 `styles.title_size_pt: 20`，允许半磅值。省略时保留模板字号。
-- **W321 / W322** 按 Word 表格渲染后的自然折行判级。任一格两行建议精简。任一格至少三行或同表至少三格折行，须查看独立高清图，按权限精简和复核。行列从 1 开始，含表头。两行黄框，三行及以上红框。主动断行按最长一段计算。相邻单元格在 PDF 中被拼接时，结合字形坐标、列界和原文拆分。行内公式随正文统计，堆叠公式和行界不清的多行内容保留人工核对。见 `review.table_review` 的测量覆盖率和未知原因。合并格、复杂公式或文本无法对应时请人工核对。
+- **W321 / W322** 按 Word 表格渲染后的自然折行判级。任一格两行建议精简。任一格至少三行或同表至少三格折行，须查看独立高清图，按权限精简和复核。行列从 1 开始，含表头。两行黄框，三行及以上红框。W317 紫色 F 表示短公式同排风险。同表同页的 W317 和 W322 共享高清图，按 `review.table_review.tables[].pages` 逐页核对，未定位的风险格见 `unlocated`。主动断行按最长一段计算。相邻单元格在 PDF 中被拼接时，结合字形坐标、列界和原文拆分。行内公式随正文统计，堆叠公式和行界不清的多行内容保留人工核对。见 `review.table_review` 的测量覆盖率和未知原因。合并格、复杂公式或文本无法对应时请人工核对。
 - **W312** 提示图片受限，提供图号、源行、请求和实际宽度以及限制来源。`figure.landscape_max_width_cm` 和 `figure.portrait_max_width_cm` 分别覆盖横向节与纵向节的上限，默认沿用 `figure.max_width_cm`。
 - **W116** 表示有引用键但未指定文献库。检查同目录的 BibTeX、CSL JSON 匹配数量和 CSL 候选，按需指定 `--bibliography` 和 `--csl`。不会自动选取或加载候选文件用于排版。
 - 同页可有多条诊断。`review.flagged_pages` 列出红底页码，`review.details[].codes` 给出高清页对应的编号。自定义页框、特别浅的内容、多栏、分节或 PDF 文字无法提取时可能误报或漏报。
@@ -318,6 +318,7 @@ python src/mdreport.py cover [--project <dir>] [--template course] [--blank] -o 
 | `styles` | 检查模板的常用样式 | 文本列出匹配情况，JSON 给出候选与角色映射 |
 | `profiles` | 列出内置、项目和用户模板 | 名称、作用域、配置路径 |
 | `set-default` | 修改用户默认模板 | 内置名或 `user:名称` |
+| `sync` | 预览题注和编号链接的同步差异 | 可用 `-o` 写同目录新 Markdown 副本 |
 | `cover` | 导出可编辑的独立封面 | DOCX，可选 PDF 和预览 |
 | `import-template` | 识别样式并按需保存 | 映射及注意事项，确认后输出配置路径 |
 
@@ -330,7 +331,10 @@ python src/mdreport.py cover [--project <dir>] [--template course] [--blank] -o 
 | `--review-quality` | build | 总览清晰度，可用 `auto`、`low`、`standard`、`high`，自动启用预览 |
 | `--review-pages` | build | 指定高清页，页码从 1 开始，逗号分隔，自动启用预览 |
 | `--review-against`、`--reviewed-pages` | build | 基准日志与已实际复核的基准页码 |
-| `--caption-numbering` | build、check | `continuous` 默认连续编号，`chapter` 按有编号的标题一重新计数，覆盖 `numbering.captions` |
+| `--cover`、`--cover-template`、`--cover-value` | build、check | 本次启用封面、选择布局或覆盖单个 `key=value`，可用 `--no-cover` 单独关闭 |
+| `--cover-text` | import-template | 配合 `--extract-cover`，默认 `safe`，选择 `faithful` 可保留高置信度机构和报告类型。加 `--review` 查看预览 |
+| `--caption-number-mode` | build、check、sync | `keep` 默认保留手写跳号，`auto` 按对象顺序编号 |
+| `--caption-numbering` | build、check、sync | `continuous` 默认连续编号，`chapter` 按有编号的标题一重新计数，覆盖 `numbering.captions` |
 | `--preflight` | Markdown 的 build、check | 同时检查题注、占位和转义，可分别用 `--check-captions`、`--check-placeholders`、`--check-escaping` |
 | `--check-escaping` | Markdown 的 build、check | 按原行提示公式分隔符和管线表疑点。可与 `--preflight` 合用，不重复报告 |
 | `--check-language` | Markdown 的 build、check | 只提示可见中文正文中的部分交互残留和相邻重复句 |
@@ -395,6 +399,19 @@ build 会先执行源文件检查。缺图、标题跳级、标准管线表数�
 | 代码块 | Source Code | 保留缩进、换行与语法标识，短块尽量同页，长块允许跨页 |
 
 标题 1～3 与多级列表双向关联。常规图题与表题使用内置 Caption 样式和 `SEQ 图`、`SEQ 表` 短标签序列，正文通过 REF 引用。单条数字引文的方括号和数字都在同一个编号项交叉引用域中。
+
+### 稳定引用和原稿同步
+
+新稿推荐用 `![图 1　测量曲线](curve.png)<!--mdr:id=测量曲线 width=9cm-->` 定义插图，在正文写 `[图 1](#测量曲线)`。调序时保留标识，旧式属性和空链接仍可用。图、表、公式和前向引用见[完整示例](skill/assets/examples/anchors.md)。
+
+~~~powershell
+python src/mdreport.py check 报告.md --preflight --caption-number-mode auto --json
+python src/mdreport.py sync 报告.md --caption-number-mode auto
+python src/mdreport.py sync 报告.md --caption-number-mode auto -o 报告-同步.md
+python src/mdreport.py build 报告-同步.md --caption-number-mode auto --review --agent
+~~~
+
+`check`、`build` 和不带输出路径的 `sync` 均保留原稿。W124 给出目标定义行及建议文字。E105 表示标识重复、失效、类别冲突或注释格式有误，请按行核对。可在正文模板设置 `numbering.caption_number_mode`。默认 `keep`，命令行优先。图、表、公式独立计数，附录可用“附录 A”作为标题。
 
 用 `--caption-numbering chapter` 或在 YAML 中配置 `numbering: {captions: chapter}`，可将“五、”下的题注按顺序排成“图 5-1”“图 5-2”“表 5-1”。章节数字由有编号的标题一中的隐藏计数域提供。摘要、附录等免编号标题不占章号。复制已有题注或章节时保留域并按 F9 更新。Word 个人题注列表可能与文档不同，手工添加新章节或题注前请看[题注与交叉引用](skill/references/publishing.md#交叉引用)。
 
@@ -544,12 +561,15 @@ python src/mdreport.py build 项目/报告.md --profile 校内 --agent --review
 新导入默认使用忠实模式 `faithful`。希望应用技能的标题编号、三线表等规则时传入 `--mode enhanced`。跨项目保存用 `--scope user`，预设位于 `~/.mdreport/profiles/`。保存预设不会改变用户默认值。以下命令演示导入和单独生成封面。
 
 ~~~powershell
-python src/mdreport.py import-template 样板.docx --name 课程设计 --scope user --extract-cover --json
+python src/mdreport.py import-template 样板.docx --name 课程设计 --scope user --extract-cover --review --json
 python src/mdreport.py import-template 样板.docx --name 课程设计 --scope user --extract-cover --confirm --json
 python src/mdreport.py cover --template course --blank -o 空白封面.docx --review
+python src/mdreport.py build 报告.md --profile default --cover-template "user:课程设计" --review --agent
 ~~~
 
-在项目的 `mdreport.yaml` 写入下列配置即可装配封面。课题默认取文档题目。省略 `template` 时优先使用随预设保存的封面。详见[封面配置](skill/references/covers.md)。
+最后一条命令直接组合内置正文和个人封面。正文页码默认从 1 开始，模板中已有起始页码时沿用该值，项目可用 `cover.body_page_start` 覆盖。试运行预览保存在独立临时目录，查看 `cover.preview`、`cover.review.images` 和 `review_items`。核对后可删除预览目录。标题中的 `<br>` 默认分隔课题与副标题。W516 提示封面后可能残留手写信息，默认不会删除。
+
+需要长期复用时，在项目的 `mdreport.yaml` 写入下列配置。课题默认取文档题目。省略 `template` 时优先使用随预设保存的封面。详见[封面配置](skill/references/covers.md)。
 
 ~~~yaml
 profile: "user:课程设计"
@@ -629,7 +649,7 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.14.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v3.0.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
 
 ## 许可证
 

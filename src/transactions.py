@@ -257,6 +257,8 @@ def run(args, build, stack, result):
         if args.base_run and args.base_run != original:
             raise ValueError("过期的 --base-run，请使用最新复核命令")
         base = load_run(parent,original,md,out)
+        if base["trace"].get("temporary_cover_values"):
+            raise ValueError("基准含未记录的临时封面值，请将原值放入项目配置，沿用原参数重新 build --review 后试排")
         candidates = issues(base)
         key = args.issue or (top["issue"] if switch else next(iter(candidates)) if len(candidates)==1 else None)
         if key not in candidates:

@@ -120,8 +120,8 @@ def _crop(page, issue, target):
         return None
     # Keep nearby baselines and space outside the relevant margin. Show the
     # full table row and adjacent rows for a matched formula.
-    if issue["code"] == "W322":
-        clip = (visible + (-20, -4, 20, 5)) & paper
+    if "marks" in issue:
+        clip = (visible + (-20, -4, 20, 0)) & paper
     elif issue["code"] in ("W310", "W314", "W317", "W318", "W319"):
         clip = pymupdf.Rect(0, box.y0 - 85, paper.width, box.y1 + 85) & paper
     else:
@@ -135,9 +135,14 @@ def _crop(page, issue, target):
         clipped = issue["code"] == "W309"
         color = (0.86, 0.06, 0.10) if clipped else (0.9, 0.43, 0.0)
         frame = ((visible * transform) + (-2, -2, 2, 2)) & canvas.rect
-        if issue["code"] == "W322":
+        if "marks" in issue:
             for mark in issue["marks"]:
                 region = (pymupdf.Rect(mark["bbox_pt"]) * transform) + (-3, -3, 3, 3)
+                if mark.get("risk"):
+                    x, y = min(region.x1, canvas.rect.width-14), max(14, region.y1-4)
+                    canvas.draw_rect((x,y-13,x+13,y+3), color=None, fill=(.47,.13,.69))
+                    canvas.insert_text((x+2,y), "F", fontsize=13, fontname="hebo", color=(1,1,1))
+                    continue
                 color = (.85, .08, .08) if mark["lines"] >= 3 else (.97, .72, 0)
                 canvas.draw_rect(region, color=color, width=2.5)
                 canvas.insert_text((max(1, region.x0-14), region.y0+14), str(mark["lines"]),
@@ -198,12 +203,25 @@ def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
     corner = layout.get("page_number_corner", "left")
     per_sheet = layout.get("pages_per_sheet", PAGES_PER_SHEET)
     issues = inspect_pages(doc, layout)
-    flagged, regions = {}, {}
+    flagged, regions, groups = {}, {}, {}
+    tables = {t["table"]: t for t in layout.get("table_review", {}).get("tables", [])}
     for issue in issues:
-        if issue["code"] == "W322":
+        if issue["code"] == "W317" and issue.get("severity") == "info":
+            continue
+        if issue["code"] in ("W317", "W322") and issue.get("evidence"):
             for number, area in issue["evidence"].items():
-                regions.setdefault(int(number), []).append(dict(code="W322", parent=issue, **area))
-                flagged.setdefault(int(number), []).append("W322")
+                n, table = int(number), issue["table"]
+                key = (table, n)
+                if key not in groups:
+                    groups[key] = dict(code=issue["code"], table=table, parents=[], marks=[], bbox_pt=area["bbox_pt"])
+                    regions.setdefault(n, []).append(groups[key])
+                group = groups[key]
+                if issue["code"] == "W322":
+                    group["code"] = "W322"
+                group["bbox_pt"] = list(pymupdf.Rect(group["bbox_pt"]) | pymupdf.Rect(area["bbox_pt"]))
+                group["marks"].extend(area["marks"])
+                group["parents"].append(issue)
+                flagged.setdefault(n, []).append(issue["code"])
             continue
         if issue.get("severity") == "info":
             continue
@@ -214,6 +232,10 @@ def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
         for key in ("page", "related_page"):
             if key in issue:
                 flagged.setdefault(issue[key], []).append(issue["code"])
+    for group in groups.values():
+        group["marks"].sort(key=lambda m: bool(m.get("risk")))
+    for n, codes in flagged.items():
+        flagged[n] = list(dict.fromkeys(codes))
     report = index_pages(doc, [], [], issues, layout)
     pages = report["page_map"]
     for n, ratio in enumerate(layout.get("bottom_blank_ratios", []), 1):
@@ -240,6 +262,8 @@ def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
         record["detail"] = str(target)
         for i, issue in enumerate(regions.get(n, []), 1):
             path = directory / f"crop-{n:03d}-{i:02d}-{issue['code']}.png"
+            if "parents" in issue:
+                path = directory / f"table-{issue['table']:03d}-p{n:03d}.png"
             try:
                 crop = _crop(doc[n-1], issue, path)
             except Exception:
@@ -250,14 +274,23 @@ def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
             else:
                 record["crop_fallback"] = True
                 record["crop_failure"] = "区域无法裁剪，改用高清整页"
-            if issue.get("parent"):
-                parent = issue["parent"]
-                if not crop or not path.is_file():
-                    parent.update(crop_fallback=True, evidence_incomplete=True, reason=record["crop_failure"])
-                else:
-                    crop["table"] = parent["table"]
-                parent.setdefault("artifact_paths", []).append(str(path if crop and path.is_file() else target))
-                parent["artifact_path"] = parent["artifact_paths"][0]
+            if "parents" in issue:
+                usable = crop and path.is_file()
+                artifact = str(path if usable else target)
+                if usable:
+                    crop.update(table=issue["table"], marks=issue["marks"])
+                for parent in issue["parents"]:
+                    if not usable:
+                        parent.update(crop_fallback=True, evidence_incomplete=True, reason=record["crop_failure"])
+                    paths = parent.setdefault("artifact_paths", [])
+                    if artifact not in paths:
+                        paths.append(artifact)
+                    parent["artifact_path"] = paths[0]
+                table = tables.get(issue["table"])
+                if table:
+                    table["pages"][str(n)] = dict(path=artifact, crop_fallback=not usable,
+                        risk_cells=sum(bool(m.get("risk")) for m in issue["marks"]),
+                        line_counts=dict(Counter(str(m["lines"]) for m in issue["marks"] if "lines" in m)))
         details.append(dict(page=n, path=str(target), codes=flagged.get(n, []),
                             crops=record["crops"], pixels=pixels))
     if any(row.get("crop_fallback") for row in pages.values()):
@@ -281,6 +314,7 @@ def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
             images.extend(d["crops"])
         if d["page"] in pending or d["page"] in paired or d["page"] in requested:
             images.append(d)
+    images = list({i["path"]: i for i in images}.values())
     report.update(recommended_images_to_view=list(dict.fromkeys(i["path"] for i in images)),
                   quality=layout.get("review_quality", "auto"), pending_images=len(images),
                   pending_pixels=sum(i["pixels"] for i in images),

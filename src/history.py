@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 RUN = re.compile(r"run-[a-z0-9_]{8}")
-IMAGE = re.compile(r"(?:(?:optimize|restore)-\d+-\d+|overview(?:-\d+-\d+)?|page-\d+|crop-\d+-\d+-[WI]\d+)\.png")
+IMAGE = re.compile(r"(?:table-\d+-p\d+|(?:optimize|restore)-\d+-\d+|overview(?:-\d+-\d+)?|page-\d+|crop-\d+-\d+-[WI]\d+)\.png")
 POINTERS = ("latest_build.json", "latest_review.json")
 
 

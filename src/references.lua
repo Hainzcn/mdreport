@@ -61,6 +61,13 @@ function Pandoc(doc)
       end
     end
   end
+  local function decode(el)
+    if el.target:sub(1, 1) == "#" then
+      el.target = el.target:gsub("%%(%x%x)", function(h) return string.char(tonumber(h,16)) end)
+      return el
+    end
+  end
+  doc = doc:walk({Link=decode})
   local function inspect(items)
     for i, el in ipairs(items) do
       if el.t == "Link" and el.target:sub(1, 1) == "#" and #el.content == 0 and

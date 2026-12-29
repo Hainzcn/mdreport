@@ -53,9 +53,64 @@ def _office_profile(work):
     return nullcontext(local)
 
 
+def _footer_total(pdf):
+    import pymupdf
+    with pymupdf.open(str(pdf)) as doc:
+        page = doc[-1]
+        for block in page.get_text("blocks"):
+            if block[1] >= page.rect.height * .87:
+                match = re.fullmatch(r"第\d+页/共(\d+)页", "".join(block[4].split()))
+                if match:
+                    return len(doc), int(match[1])
+        return len(doc), None
+
+
+def _fixed_footer(source, target, pages):
+    # Only the five-run, plain decimal NUMPAGES used in the bundled footers.
+    # Preserve all namespace declarations and the original result run styling.
+    run = rb'<w:r\b[^>]*>(?:<w:rPr>(?:(?!</w:rPr>).)*</w:rPr>)?'
+    def marker(kind):
+        return run + rb'<w:fldChar w:fldCharType="' + kind + rb'"/></w:r>'
+    field = re.compile(marker(b"begin") + run + rb'<w:instrText[^>]*>\s*NUMPAGES\s*</w:instrText></w:r>'
+                       + marker(b"separate") + b"(" + run + rb'<w:t>)\d+(</w:t></w:r>)' + marker(b"end"))
+    with zipfile.ZipFile(source) as old, zipfile.ZipFile(target, "w") as new:
+        for part in old.infolist():
+            data = old.read(part)
+            if re.fullmatch(r"word/footer\d+\.xml", part.filename):
+                data = field.sub(lambda m: m[1] + str(pages).encode() + m[2], data)
+            new.writestr(part, data)
+
+
 def _convert(result, executable, work):
-    started = time.monotonic()
     source = page_cache.render_source(result, work)
+    pdf = _export(result, executable, work, source)
+    if not result.layout.get("cover_rows") or result.layout.get("body_page_start") is None:
+        return pdf
+    # Writer can count a virtual parity page at a numbering restart even
+    # though its PDF omits that page. Never alter the editable DOCX.
+    try:
+        pages, total = _footer_total(pdf)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return pdf
+    if total is None or total == pages:
+        return pdf
+    retry = work / "footer"
+    try:
+        retry.mkdir()
+        copy = retry / source.name
+        _fixed_footer(source, copy, pages)
+        corrected = _export(result, executable, retry, copy)
+        if _footer_total(corrected) == (pages, pages):
+            result.trace["footer_total"] = dict(original=total, corrected=pages)
+            return corrected
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired, zipfile.BadZipFile) as exc:
+        result.trace["footer_error"] = str(exc)
+    result.issue("W411", f"LibreOffice 页脚共 {total} 页，PDF 实际 {pages} 页。请用 Word 核对或重新导出。")
+    return pdf
+
+
+def _export(result, executable, work, source):
+    started = time.monotonic()
     fmt = "pdf"
     if result.layout.get("cache_from_pdf"):
         fmt = 'pdf:writer_pdf_Export:{"ExportBookmarksToPDFDestination":{"type":"boolean","value":"true"}}'

@@ -21,7 +21,7 @@ DIAGRAM_INFO = re.compile(r"^\s*\{?\s*(?:#[\w:.-]+\s+)?\.?mermaid(?=[\s}]|$)", r
 UNITS = {"cm": 1, "mm": .1, "in": 2.54, "pt": 2.54 / 72, "px": 2.54 / 96}
 
 
-def mask_blocks(lines, result, diagrams=None):
+def mask_blocks(lines, result, diagrams=None, markers=None):
     """Share the original offsets across metadata, table and prose checks."""
     if not lines:
         return []
@@ -48,6 +48,8 @@ def mask_blocks(lines, result, diagrams=None):
             end = close.end() if close else len(text)
         elif match["comment"]:
             close = text.find("-->", end)
+            if markers is not None and text.startswith("mdr:", end):
+                markers.append((i, start - text.rfind("\n", 0, start) - 1))
             if close != -1:
                 content = text[end:close]
                 tail = text[close+3:].partition("\n")[0]
@@ -194,6 +196,15 @@ def rewrite_images(text, requests, changes=None):
         i, start, raw = req["line"] - 1, req["offset"], req.get("fence", req["original"])
         if changes is None and not req.get("rendered_path") and not RELATIVE.intersection(req["attributes"]):
             continue
+        if changes is not None and req.get("marker_source"):
+            original = req["marker_source"]
+            if lines[i].rstrip("\r\n") != original:
+                raise ValueError(f"第 {i+1} 行图片已变化")
+            pos = original.rindex("<!--mdr:")+8
+            end = original.rindex("-->")
+            attrs = _relative_height(original[pos:end].rstrip(), changes[req["id"]])
+            lines[i] = original[:pos] + attrs + lines[i][end:]
+            continue
         if not lines[i].startswith(raw, start):
             raise ValueError(f"第 {i+1} 行图片已变化")
         if "fence" in req and changes is not None:
@@ -245,6 +256,8 @@ def inspect_source(info, cfg, result, reader):
                 item = image_request(image, i, path, len(opt["image_requests"])+1, masked.strip() == image[0])
                 if i in info.get("diagrams", {}):
                     item.update(fence=info["lines"][i-1], end_line=info["diagrams"][i])
+                if i in opt.get("markers", {}):
+                    item.update(marker_source=info["original"][i-1])
                 opt["image_requests"].append(item)
             except ValueError as exc:
                 result.issue("E101", str(exc), line=i, subtype="image_dimensions")

@@ -197,4 +197,5 @@ def inspect(masked, reader, result):
         starts, rows = _tables(lines, result)
     if result.layout.get("check_language"):
         _language(lines, rows, result)
+    result.layout["table_row_indexes"] = rows
     return starts

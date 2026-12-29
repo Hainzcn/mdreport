@@ -33,7 +33,7 @@ def options(md, result, bibliography=(), csl=None, toc_depth=None):
 def pandoc_args(lines, result):
     # Let the AST handle code fences, escaped fragments, forward links and math.
     # Only request Lua for local links, sections, page commands and heading flags.
-    use_filter = any(re.search(r"^ {0,3}\\(?:newpage|pagebreak)\s*$|\.(?:own-page|page-before|page-after|no-page-break)\b|"
+    use_filter = bool(result.layout.get("objects")) or any(re.search(r"^ {0,3}\\(?:newpage|pagebreak)\s*$|\.(?:own-page|page-before|page-after|no-page-break)\b|"
                                r"\]\(\s*<?#|^ {0,3}\[[^]]+\]:\s*<?#|mdreport-section|"
                                r"\{[^}]*?(?:\.(?:un)?numbered\b|\bnumbered\s*=|(?<!\S)-(?=\s|\}))|"
                                r"\{-(?=\s|\})|(?i:<br\s*/?>)", line)

@@ -93,6 +93,10 @@ class Result:
                 issue.setdefault("suggested_fix", issue["message"].rstrip("。").rsplit("。", 1)[-1] + "。")
         data = dict(schema_version=1, command=self.command, status=status, exit_code=code,
                     summary=self.summary(), diagnostics=self.diagnostics)
+        if self.layout.get("objects"):
+            data["objects"] = self.layout["objects"]
+        if self.command == "sync":
+            data.update(changes=self.layout.get("changes", []), output=self.layout.get("sync_output"))
         if self.layout.get("project_config"):
             data["project_config"] = self.layout["project_config"]
         if self.layout.get("selection"):
@@ -110,7 +114,7 @@ class Result:
         self.review.setdefault("table_review", dict(status="not_run"))
         if self.command == "check":
             data["table_review"] = self.review["table_review"]
-        if self.command != "check":
+        if self.command not in ("check", "sync"):
             data.update(docx=self.docx, pdf=self.pdf, pages=self.pages, counts=self.counts,
                         renderer=self.renderer, review=self.review, log=self.log)
         if self.log:
@@ -142,6 +146,13 @@ class Result:
             print("项目配置：", self.layout["project_config"])
         if self.layout.get("selection"):
             print("模板", self.layout["selection"]["scope"], self.layout["selection"]["name"], self.layout["selection"]["path"])
+        if self.command == "sync":
+            for change in self.layout.get("changes", []):
+                print("第 {line} 行第 {column} 列　{before} → {after}".format(**change))
+            if self.layout.get("sync_output"):
+                print("已保存", self.layout["sync_output"])
+            else:
+                print("未写入文件。")
         if self.docx and self.command == "cover":
             print("DOCX", self.docx)
         if self.docx and self.command == "build":
@@ -194,10 +205,44 @@ class Result:
             if item["page"] in hidden_pages and item["page"] not in requested:
                 continue
             print("page {page}: {path}".format(**item))
+        grouped = set()
+        printed = {d["path"] for d in self.review["details"]}
+        unlocated = set()
+        if agent and self.review["overviews"]:
+            print("图例　红底页码有关联诊断，绿字页码未标记，均需核对。橙框为诊断范围，蓝虚线为版心，纸边红框提示裁切。"
+                  "表内黄框 2 行、红框至少 3 行，紫色 F 为短公式同排风险。")
+            for table in coverage.get("tables", []):
+                num = table["table"]
+                missing = table.get("unlocated", [])
+                if missing:
+                    unlocated.add(num)
+                    cells = "、".join(f"第 {m['row']} 行第 {m['column']} 列" for m in missing[:3])
+                    print(f"表 {num}  W317 未定位 {len(missing)} 格，{cells}。请按日志逐格复核。")
+                for page, row in table.get("pages", {}).items():
+                    grouped.add(num)
+                    if int(page) in hidden_pages:
+                        continue
+                    print(f"表 {num}  第 {page} 页  全表已测 {table['measured_cells']}/{table['total_cells']} 格"
+                          f"  未测 {table['total_cells']-table['measured_cells']} 格")
+                    counts = row["line_counts"]
+                    if counts:
+                        dist = "，".join(f"{k} 行 {counts[k]} 格" for k in sorted(counts, key=int))
+                        print(f"W322  本页自然折行 {sum(counts.values())} 格，{dist}。请查看高清图，允许改写时精简并重建。")
+                    if row["risk_cells"]:
+                        print(f"W317  本页短公式与说明同排风险 {row['risk_cells']} 格")
+                    if row["path"] not in printed:
+                        print("待查看 ", row["path"])
+                        printed.add(row["path"])
+                    if row["crop_fallback"]:
+                        print("裁剪失败，请查看高清整页。")
         # Limit repeated source diagnostics, but always locate every flagged page.
         repeated = {}
         hidden = 0
         for issue in self.diagnostics:
+            if issue.get("table") in unlocated and issue["code"] == "W317" and not issue.get("page"):
+                continue
+            if issue.get("table") in grouped and issue["code"] in ("W317", "W322") and issue.get("artifact_paths"):
+                continue
             if agent and issue.get("page") in hidden_pages and issue["code"] in review_config.LAYOUT_WARNINGS:
                 continue
             if agent and self.log and issue["code"] in ("W101", "E101"):
@@ -233,12 +278,16 @@ class Result:
             if issue.get("suggested_yaml"):
                 print("建议合并到项目配置：\n" + issue["suggested_yaml"], file=stream)
             for path in issue.get("artifact_paths", []):
-                print(f"crop: {path}", file=stream)
+                if path not in printed:
+                    print(f"crop: {path}", file=stream)
+                    printed.add(path)
             if "bbox_pt" in issue:
                 record = self.review.get("page_map", {}).get(str(issue["page"]), {})
                 for crop in record.get("crops", []):
                     if crop["code"] == issue["code"] and crop["bbox_pt"] == issue["bbox_pt"]:
-                        print(f"crop: {crop['path']}", file=stream)
+                        if crop["path"] not in printed:
+                            print(f"crop: {crop['path']}", file=stream)
+                            printed.add(crop["path"])
                         break
         if hidden:
             print(f"另有 {hidden} 条源文件诊断，详见日志。")

@@ -4,11 +4,12 @@ import html
 import re
 
 if __package__:
-    from . import word_lists
+    from . import word_lists, anchors as references_index
     from .heading_numbers import _remove_prefix
     from .source_checks import LABEL
 else:
     import word_lists
+    import anchors as references_index
     from heading_numbers import _remove_prefix
     from source_checks import LABEL
 
@@ -96,7 +97,8 @@ class WordFields:
     def __init__(self, doc, body, blocks, bibliographies):
         self.targets = {}
         self.sequences = {}
-        self.chapter = None
+        self.chapter = self.appendix = None
+        self.auto = False
         self.original_labels = {}
         self.next_id = max((int(n) for n in re.findall(r'<w:bookmarkStart\b[^>]*w:id="(\d+)"', doc)), default=0)
         self.names = set(ANCHOR.findall(doc))
@@ -179,15 +181,15 @@ class WordFields:
         owner = index - 1 if figure else index
         anchors = self.anchors.get(owner, []) + (self.anchors.get(index, []) if figure else [])
         anchor = anchors[-1] if anchors else None
-        category, prefix, ordinal = m.groups()
-        if self.chapter and (not prefix or prefix[0].isdigit()):
-            ordinal = str(self.sequences.get(category, 0) + 1)
-            display = f"{category} {self.chapter}-{ordinal}"
-            content = (run(category + " ") + field(r"SEQ mdrChapter \c \* ARABIC", self.chapter) +
-                       run("-") + self.sequence(category, None, int(ordinal), chapter=True))
+        display, sequence, value, chapter = references_index.caption_number(
+            m, self.chapter, self.appendix, self.auto, self.sequences)
+        ordinal = str(value)
+        if chapter:
+            content = (run(m[1] + " ") + field(r"SEQ mdrChapter \c \* ARABIC", self.chapter) +
+                       run("-") + self.sequence(sequence, None, value, chapter=True))
         else:
-            display = m[0]
-            content = run(display[:-len(ordinal)]) + self.sequence(category, prefix, int(ordinal))
+            prefix = display[:-len(ordinal)] if self.auto else display[:-len(m[3])]
+            content = run(prefix) + self.sequence(sequence, None, value)
         ref, label = self.bookmark("Fig" if figure else "Tab", anchor, content)
         for name in anchors:
             self.targets[name] = ("caption", ref, display, ordinal)
@@ -202,10 +204,14 @@ class WordFields:
         anchor = ANCHOR.search(p)
         if not anchor or anchor.start() > p.index("<m:oMath"):
             return p
-        n = self.sequences.get("公式", 0) + 1
+        appendix = self.appendix if self.auto else None
+        sequence = "公式" + ("_"+appendix if appendix else "")
+        n = self.sequences.get(sequence, 0) + 1
         prefix = field(r"SEQ mdrChapter \c \* ARABIC", self.chapter) + run("-") if self.chapter else ""
         number = f"({self.chapter}-{n})" if self.chapter else f"({n})"
-        content = run("(") + prefix + self.sequence("公式", None, n, chapter=bool(self.chapter)) + run(")")
+        if appendix:
+            prefix, number = run(appendix + "."), f"({appendix}.{n})"
+        content = run("(") + prefix + self.sequence(sequence, None, n, chapter=bool(self.chapter and not appendix)) + run(")")
         ref, label = self.bookmark("Eq", anchor[1], content)
         self.targets[anchor[1]] = ("equation", ref, number, str(n))
 
@@ -278,6 +284,8 @@ class WordFields:
                 if mode == "page":
                     return page_field(ref)
                 prefix = run(label) if not mode and label.strip() not in (number, number[1:-1]) else ""
+                if not mode and label.startswith("式") and references_index.NUMBER.fullmatch(label):
+                    prefix = run("式")
                 return prefix + field(fr"REF {ref} \h", number)
             if mode == "page":
                 self.refs += 1
@@ -299,6 +307,8 @@ class WordFields:
                     tail = run(section[2]) if section else ""
                 elif mode not in ("title", "auto") and label != title:
                     return m[0]
+            elif kind == "caption" and not mode and references_index.NUMBER.fullmatch(label) and label[0] == title[0]:
+                pass
             elif mode not in ("auto", "number") and label.replace(" ", "") not in (
                     title.replace(" ", ""), self.original_labels.get(name, title).replace(" ", "")):
                 return m[0]

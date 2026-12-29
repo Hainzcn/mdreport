@@ -1,5 +1,6 @@
 """Import and reuse a sample from a read-only installation."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -89,7 +90,10 @@ class ProfileTests(unittest.TestCase):
                 self.assertTrue(all(s.get(W+"val") == "22" for s in node.iter(W+"sz")))
 
     def test_profiles_and_academic(self):
-        available = self.cli("profiles")["profiles"]
+        # Listing profiles intentionally includes the real user's presets.
+        from unittest.mock import patch
+        with patch.dict(os.environ, USERPROFILE=str(self.root), HOME=str(self.root), MDREPORT_CONFIG="off"):
+            available = self.cli("profiles")["profiles"]
         self.assertEqual(set(available), {"default", "academic"})
         self.assertTrue(self.cli("doctor", "--profile", "academic")["ready"]["docx"])
         data = self.cli("build", self.md, "--profile", "academic")

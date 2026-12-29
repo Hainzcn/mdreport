@@ -177,6 +177,39 @@ class TableReview(Workspace):
             for n in ("1","2"):
                 self.assertIn("W322",index["page_map"][n]["codes"])
 
+    def test_shared_risk_crops(self):
+        for wrap in (True,False):
+            with pymupdf.open() as doc:
+                page = doc.new_page(width=520,height=800)
+                table = dict(number=1,line=2,widths=[2800]*3,rows=[])
+                risks = []
+                for i in range(7):
+                    row = []
+                    for j in range(3):
+                        value = f"v{i}-{j}"
+                        if wrap and i==2:
+                            value += ["\nx","\nx\ny","\nx"][j]
+                        row.append(value.replace("\n",""))
+                        page.insert_text((60+140*j,80+i*90),value)
+                        if i:
+                            risks.append(dict(code="W317",table=1,row=i+1,column=j+1,line=i+3,message="核对"))
+                    table["rows"].append(row)
+                layout = dict(tables=[table],diagnostics=risks,margins=(50,50,50,50))
+                index = {}
+                _,details,issues = page_review.make_previews(doc,self.root,[],layout,index=index)
+                risk = [r for r in issues if r["code"]=="W317"]
+                self.assertEqual(len(risk),18)
+                crop, = [c for c in details[0]["crops"] if c.get("table")]
+                self.assertEqual({r["artifact_path"] for r in risk},{crop["path"]})
+                self.assertEqual(len(crop["marks"]),21 if wrap else 18)
+                self.assertEqual(index["table_review"]["tables"][0]["risk_cells"],18)
+                self.assertEqual(index["recommended_images_to_view"].count(crop["path"]),1)
+                Path(crop["path"]).unlink()
+                layout.update(previous_review=index["page_map"],reviewed_pages="all")
+                again = {}
+                page_review.make_previews(doc,self.root,[],layout,index=again)
+                self.assertEqual(again["pending_pages"],[1])
+
     def test_large_interval(self):
         with patch("page_review._partitions",side_effect=AssertionError):
             w,h,tiles = page_review._overview_layout([pymupdf.Rect(0,0,600,842)]*60,"low")
@@ -298,7 +331,8 @@ class EndToEnd(Workspace):
                     page = doc.new_page(width=595.32,height=841.92)
                     y = 68.05
                 page.insert_image((120,y,120+width,y+height),filename=str(self.image),keep_proportion=False)
-                page.insert_text((120,y+height+14),f"Figure {i+1}",fontsize=9)
+                page.insert_text((120,y+height+14),figure.get("caption") or f"Figure {i+1}",
+                                 fontsize=9, fontname="china-s" if figure.get("caption") else "helv")
                 y += height+19
             doc.save(work/"mock.pdf")
         return work/"mock.pdf"
@@ -313,6 +347,20 @@ class EndToEnd(Workspace):
 
     def snapshot(self):
         return [p.read_bytes() for p in self.files]
+
+    def test_marker_optimization(self):
+        self.md.write_bytes(b"\xef\xbb\xbf"+ "\r\n\r\n".join(
+            f"![图 {i}　示例](插图.png)<!--mdr:id=图片{i} width={width}cm-->"
+            for i,width in enumerate([3.1,3.1,9.55],1)).encode())
+        data = self.command("build","--review")
+        issue = next(d for d in data["diagnostics"] if d["code"]=="W320")
+        before = self.snapshot()
+        self.command("optimize","--base-run",issue["base_run"],"--issue",issue["issue_id"],"--apply","A")
+        after = self.md.read_text(encoding="utf8")
+        self.assertIn("height-delta=", after)
+        self.assertEqual(after.count("<!--mdr:id=图片"),3)
+        self.command("optimize","--undo")
+        self.assertEqual(before,self.snapshot())
 
     def test_project_settings_are_trial_dependencies(self):
         config = self.root / "mdreport.yaml"
