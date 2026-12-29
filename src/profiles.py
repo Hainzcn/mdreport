@@ -263,6 +263,14 @@ def import_sample(sample, root, name, overrides, confirm, default_config, valida
                 cover.preview(folder/"cover-preview.docx", item, renderer)
                 if item["review"]["status"] == "overflow" and not any(d["code"] == "W512" for d in info["diagnostics"]):
                     info["diagnostics"].append(dict(code="W512", message="封面占用多页，请核对所有预览图。"))
+        if extract_cover:
+            item = info["cover"]
+            ready = item["status"] == "extracted"
+            info["status"] = "ok" if ready else "partial"
+            info["summary"] = dict(cover_status=item["status"], cover_ready=ready,
+                                   cover_saved=ready and confirm, reason=item.get("reason"))
+            if not ready:
+                info["diagnostics"].append(dict(code="W517", message="封面未就绪，仅处理正文模板。" + item["reason"]))
         if info["trial"]["differences"]:
             info["diagnostics"].append(dict(code="W502", message="试排有效格式存在差异，请查看 trial.differences。"))
         if confirm:
@@ -273,7 +281,7 @@ def import_sample(sample, root, name, overrides, confirm, default_config, valida
 
 def show(command, data, as_json):
     if as_json:
-        print(json.dumps(dict(command=command, status="ok", **data), ensure_ascii=False, default=str))
+        print(json.dumps({"command": command, "status": "ok", **data}, ensure_ascii=False, default=str))
     elif command == "set-default":
         print("默认模板已更新", data["default_profile"], data["config"])
     elif command == "profiles":
@@ -288,6 +296,8 @@ def show(command, data, as_json):
             print(issue["code"], issue["message"])
         if "cover" in data:
             print("封面", data["cover"])
+            if data.get("status") == "partial":
+                print("封面未就绪，仅处理正文模板。")
         for note in data["notes"]:
             print(note)
         if "saved" in data:

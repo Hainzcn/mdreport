@@ -616,7 +616,8 @@ def build_docx(md, out, prof, result, rebuild):
         if result.layout.get("toc") or result.trace["postprocess"]["reference_fields"]:
             page_cache.prepare(tmp, result)
         counts = validate_docx(tmp, final=True)
-        if counts != before:
+        cover_images = sum(row["type"] == "image" for row in result.layout.get("cover_rows", []))
+        if counts != (before[0], before[1] + cover_images, before[2]):
             raise BuildError("E301", "后处理改变了公式、图片或表格数量，请检查模板与源文档")
         result.counts = dict(zip(("equations", "figures", "tables"), counts))
         if result.trace["publishing"]["pandoc_args"] or result.layout.get("toc_depth") or result.layout.get("cover_rows"):
@@ -955,7 +956,7 @@ def main():
     ap.add_argument("--no-cover", action="store_true", help="本次关闭封面")
     ap.add_argument("--cover-template", help="本次使用指定布局并启用封面")
     ap.add_argument("--cover-value", action="append", default=[], metavar="key=value", help="覆盖单个封面字段，可重复")
-    ap.add_argument("--cover-text", choices=("safe", "faithful"), help="提取固定标题的策略")
+    ap.add_argument("--cover-text", choices=("safe", "faithful"), help="兼容旧命令，两种模式均使用匿名占位文字")
     ap.add_argument("--template", help="独立封面布局名或 YAML 路径")
     ap.add_argument("--blank", action="store_true", help="独立生成空白封面")
     ap.add_argument("--name", help="导入模板的项目名称")

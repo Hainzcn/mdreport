@@ -798,7 +798,6 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
     path_in, path_out = Path(path_in), Path(path_out)
     with zipfile.ZipFile(path_in) as z:
         parts = {n: z.read(n) for n in z.namelist()}
-        order = z.namelist()
 
     doc = parts["word/document.xml"].decode("utf-8")
     book = StyleBook(parts["word/styles.xml"].decode("utf-8"))
@@ -1128,9 +1127,8 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
 
     path_out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path_out, "w", zipfile.ZIP_DEFLATED) as z:
-        for n in order:
-            if n in parts:
-                z.writestr(n, parts[n])
+        for name, data in parts.items():
+            z.writestr(name, data)
 
     if verbose:
         print("  表格 {tables} 个 / 单元格 {table_cells}；标题 {title} 个，"

@@ -1,0 +1,47 @@
+name: 三行标题与五行署名
+values_file: cover-values.yaml
+blocks:
+  - type: spacer
+    height_cm: 1.5
+  - type: title
+    key: text_1
+    placeholder: 示例文本1
+    required: true
+    font: 宋体
+    size_pt: 30
+    line_height_pt: 42
+    align: center
+  - type: title
+    key: text_2
+    placeholder: 示例文本2
+    required: true
+    font: 黑体
+    size_pt: 24
+    line_height_pt: 33
+    align: center
+    space_before_cm: 1.45
+  - type: title
+    key: project_title
+    placeholder: 示例文本3
+    required: true
+    font: 宋体
+    size_pt: 16
+    line_height_pt: 24
+    align: center
+    space_before_cm: 2.5
+  - type: field_group
+    font: 宋体
+    size_pt: 14
+    line_height_pt: 43
+    space_before_cm: 5.15
+    layout:
+      method: tab_stops
+      label_width_cm: 2.5
+      value_width_cm: 7.5
+      underline: true
+    fields:
+      - {key: college, label: 学院}
+      - {key: major, label: 专业}
+      - {key: class, label: 班级}
+      - {key: student_id, label: 学号, required: true}
+      - {key: author, label: 姓名, required: true}

@@ -77,6 +77,7 @@ python "./scripts/mdreport.py" check "报告.docx" --agent
 | W411 | LibreOffice 导出时页脚总数与 PDF 页数不同，临时副本重试后仍未通过核对。请用 `--renderer word` 重建或检查自定义页脚。 |
 | W501 / W502 | 旧报告样式有多个候选或试排有格式差异。查看 `mapping` 和 `trial.differences`，用 `--map` 指定正确样式。 |
 | W511 / W512 | 封面字段可能换行、缺字或封面超过一页。核对字段宽度、字号、行高、段间距及相邻页。 |
+| W517 | 封面未就绪。检查 `cover.status`、`reason` 和 `review_items`。补齐署名、嵌入原图或简化复杂对象后重新导入。 |
 | W513 / W514 | 封面字体未找到或必填字段缺失。核对字体、`cover.values` 和填写模式。 |
 | I515 | 课题与原题不同或题目带复杂内容，已保留正文题目。 |
 

@@ -50,26 +50,52 @@ python "./scripts/mdreport.py" build "D:/项目/报告.md" --review --agent
 - 默认用首个文档题目填写课题。显式 `values.project_title` 优先，`title_source: none` 停用推断。采用同一纯文字题目时默认只在封面显示一次，`repeat_title: true` 可保留正文题目。两者不同或正文题目含公式等复杂内容时保留原题。
 - `# 正题<br>副题` 默认将正题放入课题栏，副题放入 `subtitle` 或课题下方新增的居中段。`subtitle_policy: body` 保留完整正文题目。`title_part: full` 合并为单行课题。检查 `cover.title_consumed`、`subtitle_destination` 和 `retained_reason`。
 - `--preflight` 用 W516 指出标题下的手写信息行，默认保留原文，请核对摘要前是否出现孤页。显式 `metadata_policy: move` 只在整段可解析、字段均存在且没有冲突时迁移，如“班级：示例班 ｜ 学号：00123”。未迁移时检查 `cover.values`，不要擅自删除原文。
-- `blank` 仅使用布局固定文字。`filled` 是默认值，缺少必填项留空并提示。`strict` 缺项时中止。仅导出填写版可运行 `cover --project "D:/项目" -o "D:/项目/填写版.docx"`，此时没有 Markdown 题目，请在 `values` 写明 `project_title`。
+- `blank` 显示 `placeholder`，没有占位词时可显示布局中的固定 `default`。正式模式均不会使用占位词补齐缺项。`filled` 是默认值，缺少必填项留空并提示。`strict` 缺项时中止。仅导出填写版可运行 `cover --project "D:/项目" -o "D:/项目/填写版.docx"`，此时没有 Markdown 题目，请在 `values` 写明 `project_title`。
 - `--review` 生成预览，`--pdf` 另存 PDF。打开预览核对标题、填写线、字体、目录和正文首节页码。检查结果中 `cover.verification` 为 `unverified` 表示尚未渲染，`rendered` 仅说明已渲染且可定位文字，`incomplete` 表示存在未定位字段。核对 W511 至 W514 时参见[故障排查](troubleshooting.md)。
 
 ## 定制布局
 
 复制 [course.yaml](../assets/covers/course.yaml) 到项目 `.mdreport/covers/学校.yaml` 或个人 `~/.mdreport/covers/学校.yaml`，修改后在项目中写 `template: "project:学校"` 或 `template: "user:学校"`。同名时先查项目，再查个人目录。每个范围内优先查 `covers/名称.yaml`，再查 `profiles/名称/cover.yaml`。指定范围只查该范围。`course` 为内置保留名。命中的配置损坏时需修复，检查 JSON 的 `cover.source` 和 `cover.template`。也可指定相对于项目目录的 YAML 路径。跨机器迁移需一并复制独立布局。省略 `template` 时先查选定正文预设旁的 `cover.yaml`，依次查父预设，最后使用内置 `course`。
 
-页面使用纵向 A4，边距取正文模板。所有块采用居中布局，按 `blocks` 顺序排列。每个填写键须唯一。每份报告可在 `values` 中覆盖 `institution` 和 `report_type`。留空版只显示布局里的 `default` 和字段标签，个人信息不要写进布局。
+页面使用纵向 A4，边距取正文模板。按 `blocks` 顺序排列各块，每个填写键须唯一。`title` 和 `image` 可用 `align` 指定左对齐、居中或右对齐。个人信息放在本地填写文件或项目 `cover.values` 中。
 
 | 类型 | 用途 | 主要参数 |
 |---|---|---|
-| `title` | 学校名称或报告主标题 | `key`、`default`、`bold`、`character_spacing_pt` |
-| `field` | 单行课题或署名 | `key`、`label`、`required`、`label_bold`、`value_width_cm`、`underline` |
+| `title` | 独立文本、课题或落款 | `key`、`placeholder`、`default`、`bold`、`character_spacing_pt` |
+| `field` | 单行课题或署名 | `key`、`label`、`placeholder`、`default`、`required`、`label_bold`、`value_width_cm`、`underline` |
 | `field_group` | 多行署名共用制表位 | 在 `layout` 设 `label_width_cm`、`value_width_cm`、`underline`，在 `fields` 列出键、标签和必填状态 |
+| `image` | 内嵌图片 | `path`、`width_cm`、`height_cm`、`align`、`space_before_cm`、`space_after_cm` |
 | `spacer` | 预留空白 | `height_cm` |
 
-文字块可设 `font`、`size_pt`、`line_height_pt`、`space_before_cm` 和 `space_after_cm`。字号用整磅或半磅。长课题可调整字号、列宽或间距，避免手动堆空格。
+文字块可设 `font`、`size_pt`、`line_height_pt`、`space_before_cm` 和 `space_after_cm`。字号用整磅或半磅。带填写线的长课题会先按可用宽度缩小填写文字。若需缩至 9 磅以下，改用可自然换行的带下划线文字，避免末尾单独留下一截横线。
+
+## 三行标题和五行署名
+
+将[示例布局](../assets/examples/cover.yaml)和[填写文件](../assets/examples/cover-values.yaml)一起复制到项目的 `封面` 目录。布局中的 `values_file: cover-values.yaml` 相对布局文件解析。保留两份文件的对应关系，直接在填写文件中按注释填值。
+
+~~~yaml
+text_1: "示 例 学 校"  # 示例文本1
+text_2: "课程设计报告"  # 示例文本2
+project_title:         # 示例文本3，留空从 Markdown 取课题
+college: 示例学院
+major: 示例专业
+class: 示例班
+student_id: "001234"
+author: 示例姓名
+~~~
+
+~~~powershell
+python "./scripts/mdreport.py" cover --project "D:/项目" --template "封面/cover.yaml" --blank -o "D:/项目/预览.docx"
+python "./scripts/mdreport.py" build "D:/项目/报告.md" --cover-template "封面/cover.yaml" --review
+~~~
+
+`blank` 忽略填写文件和项目中的填写值。正式导出时，`--cover-value` 优先于 `cover.values`，其次读取填写文件。填写文件中只写键名和冒号表示未指定，显式 `""` 表示填写空字符串。`project_title` 可用于 `title` 或 `field`。未指定课题时，默认取首个一级标题的主标题。其余缺项仅可取固定 `default`，`required: true` 仍会检查空值。使用模板中的 `character_spacing_pt` 时，先检查实际效果再决定是否手动加空格。
 
 ## 从旧封面起步
 
-按[首次导入](templates.md#首次导入)操作，在预览和保存命令中都加 `--extract-cover`。脚本尝试识别首个分节或分页边界前的居中标题、课题行、署名标签与制表位。首次试运行加 `--review`。核对 `cover.status`、`review_paragraphs` 和 `review_items`。打开 `cover.preview` 和 `cover.review.images` 中的每一页，核实空段、标题字距和署名线。`ready` 表示已出图，`overflow` 表示超过一页，`failed` 时检查 `reason`，可先打开 DOCX。核对后按 `review.directory` 清理本次临时目录。未确认时不会登记预设。
+按[首次导入](templates.md#首次导入)操作，在预览和保存命令中都加 `--extract-cover`。先用 `--review`，打开 `cover.preview` 和 `cover.review.images`，核对标题、署名线、图片和底部信息。`review.status` 为 `overflow` 时需查看每一页，为 `failed` 时可先打开 DOCX 并检查 `reason`。未确认时不会登记预设，核对后可删除 `review.directory`。
 
-默认 `--cover-text safe` 仅保留已知通用标题。用户指定复用机构和报告类型时才选 `--cover-text faithful`，核对 `retained_fields`，分享前检查来源文字。两种模式都会清空原课题和署名。保存时带上相同的提取参数及 `--confirm`。成功后预设中会多出 `cover.yaml` 和 `cover-preview.docx`。无法确认的标题内容留空，按用户要求补齐布局中的固定文字后用 `cover --profile "user:预设名" --blank -o "空白封面.docx"` 重建。没有明确边界或首页含文本框、图片、表格等复杂对象时只导入正文。
+- 脚本按首个分页或分节边界内的顺序保留文字块及手动换行。普通文字依次替换成“示例文本1”“示例文本2”等。带课题标签的行使用同一编号序列，键为 `project_title`。未标明课题的普通文本用 `text_N`，如需从正文取题目，可将对应键在布局和填写文件中同时改为 `project_title`。旧参数 `--cover-text safe` 和 `faithful` 均使用占位词。
+- 先看 `summary.cover_ready` 和 `cover.status`。检测到姓名及学号，或至少三种不同的个人信息项才可保存封面。缺项或图片无法提取返回 `partial`，无边界或含表格、文本框等复杂对象返回 `skipped`。这两种情况顶层均为 `partial`，附 W517。此时 `--confirm` 只保存正文预设，`saved` 不能单独证明已保存封面。
+- `extracted` 时核对 `cover.placeholders`、`review_paragraphs` 与 `review_items`，确认后加 `--confirm`。预设目录包含 `cover.yaml`、`cover-values.yaml` 和 `cover-preview.docx`。按上面的填写方式配置，空白预览可随时用 `cover --profile "user:预设名" --blank -o "空白封面.docx"` 重建。
+- 图片从 DOCX 内部关系读取，保存在预设的 `assets/`，迁移时一并复制。支持常见内嵌图片和有尺寸的 VML 图片。浮动图会转为行内图，环绕、裁剪和旋转效果需人工核对。不会下载外链。原始图片字节保留，图中文字、标识和元数据可能含个人信息。共享模板前请检查图片并清空填写文件。

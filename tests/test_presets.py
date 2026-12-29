@@ -238,6 +238,8 @@ class Presets(unittest.TestCase):
         result = self.call("import-template", sample, "--name", "复杂", "--extract-cover", "--confirm")
         self.assertTrue(result["saved"])
         self.assertEqual(result["cover"]["status"], "skipped")
+        self.assertEqual(result["status"], "partial")
+        self.assertFalse(result["summary"]["cover_ready"])
         self.assertFalse(Path(result["profile"]).with_name("cover.yaml").exists())
 
     def test_missing_and_unsafe_defaults(self):
@@ -374,8 +376,161 @@ class Presets(unittest.TestCase):
         self.assertTrue(preview["review_items"])
         saved = self.call(*args,"--cover-text","faithful","--confirm")
         layout = Path(saved["profile"]).with_name("cover.yaml").read_text(encoding="utf8")
-        self.assertIn("虚构大学",layout)
+        self.assertNotIn("虚构大学",layout)
+        self.assertEqual(saved["cover"]["placeholders"],
+                         {"text_1":"示例文本1", "text_2":"示例文本2", "project_title":"示例文本3"})
+        self.assertNotIn("default:", layout)
         self.assertIn("character_spacing_pt: 2",layout)
         self.assertEqual(layout.count("type: spacer"),2)
         self.assertIn("field_group",layout)
         self.assertNotRegex(layout+json.dumps(saved,ensure_ascii=False),"秘密|0087215|未知文字")
+
+    def sample_with_cover(self, rows, picture="", external=False):
+        image = (Path(__file__).resolve().parents[1]/"docs/verification/v2.11/big.png").read_bytes()
+        sample = self.root/"sample.docx"
+        with ZipFile(self.ref) as src, ZipFile(sample, "w") as dst:
+            for name in src.namelist():
+                data = src.read(name)
+                if name == "word/document.xml":
+                    front = "<w:body>" + picture + "".join(
+                        '<w:p><w:pPr><w:jc w:val="right"/><w:spacing w:after="60"/></w:pPr>'
+                        f'<w:r><w:t>{t}</w:t></w:r></w:p>' for t in rows)
+                    front += '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
+                    data = data.replace(b"<w:body>",front.encode())
+                if name == "word/_rels/document.xml.rels" and picture:
+                    mode = 'TargetMode="External"' if external else ''
+                    rel = (f'<Relationship Id="rIdTest" {mode} Target="media/old.png" '
+                           'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"/>')
+                    data = data.replace(b"</Relationships>",rel.encode()+b"</Relationships>")
+                dst.writestr(name,data)
+            if picture:
+                dst.writestr("word/media/old.png",image)
+        return sample
+
+    def test_placeholder_mapping_and_signatures(self):
+        sample = self.sample_with_cover(["未知一","未知二","设计题目：保密","学院：甲","专业：乙",
+                                         "班 级：丙","学生 学 号:00893","学 生 姓 名：匿名","指导老师：某人","落款内容"])
+        result = self.call("import-template",sample,"--name","占位","--extract-cover","--confirm")
+        self.assertTrue(result["summary"]["cover_saved"])
+        folder = Path(result["profile"]).parent
+        layout = (folder/"cover.yaml").read_text(encoding="utf8")
+        mapping = folder/"cover-values.yaml"
+        self.assertNotRegex(layout+mapping.read_text(encoding="utf8"),"未知一|保密|00893|匿名|落款内容")
+        blocks = yaml.safe_load(layout)["blocks"]
+        self.assertEqual([b["placeholder"] for b in blocks if b["type"]=="title"],
+                         [f"示例文本{i}" for i in range(1,5)])
+        self.assertEqual(blocks[-1]["align"],"right")
+        self.assertEqual(blocks[-2]["type"],"field_group")
+        self.assertGreater(blocks[-2]["space_before_cm"], 5)
+        self.assertEqual([f["key"] for f in blocks[-2]["fields"]],
+                         ["college","major","class","student_id","author","supervisor"])
+        preview = self.document(dict(docx=result["cover"]["preview"]))
+        self.assertIn("示例文本4","".join(preview.itertext()))
+        self.assertTrue(any(n.text=="学院" for n in preview.iter(W+"t")))
+        self.configure(template="占位")
+        data = self.call("build",self.md)
+        self.assertTrue(data["cover"]["title_consumed"])
+        self.assertNotIn("示例文本","".join(self.document(data).itertext()))
+        missing = next(d["fields"] for d in data["diagnostics"] if d["code"]=="W514")
+        self.assertIn("text_1",missing)
+        self.assertNotIn("project_title",missing)
+        self.configure(template="占位",mode="strict",values={"text_2":"项目标题"})
+        self.call("build",self.md,status=1)
+        mapping.write_text('text_1: "示 例 机 构"\ntext_2: 次标题\ntext_4: 底部文字\nauthor: 甲\nstudent_id: "0098"\n',encoding="utf8")
+        data = self.call("build",self.md)
+        text = "".join(self.document(data).itertext())
+        self.assertIn("示 例 机 构项目标题试验一",text)
+        self.assertIn("0098",text)
+        self.assertNotIn("示 例 机 构",Path(data["log"]).read_text(encoding="utf8"))
+        blank = self.call("cover","--blank","-o",self.work/"blank.docx")
+        text = "".join(self.document(blank).itertext())
+        self.assertNotIn("0098",text)
+        self.assertIn("示例文本1",text)
+
+    def test_partial_no_cover_publication(self):
+        sample = self.sample_with_cover(["项目名称：测试","姓名：示例","学院：某学院","日期：昨天"])
+        for confirm in ([],["--confirm"]):
+            data = self.call("import-template",sample,"--name","缺项","--extract-cover",*confirm)
+            self.assertEqual(data["status"],"partial")
+            self.assertEqual(data["cover"]["status"],"partial")
+            self.assertFalse(data["summary"]["cover_ready"])
+            self.assertIn("W517",[d["code"] for d in data["diagnostics"]])
+            folder = Path(data["profile"]).parent
+            self.assertFalse((folder/"cover.yaml").exists())
+            self.assertEqual(folder.exists(),bool(confirm))
+        sample = self.sample_with_cover(["学院","专业","班级"])
+        data = self.call("import-template",sample,"--name","三项","--extract-cover")
+        self.assertTrue(data["summary"]["cover_ready"])
+
+    def test_cover_images_and_dependencies(self):
+        for idx, drawing in enumerate([
+            '<w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><wp:inline>'
+            '<wp:extent cx="900000" cy="360000"/><a:blip r:embed="rIdTest"/></wp:inline></w:drawing>',
+            '<w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape style="width:2.5cm;height:10mm">'
+            '<v:imagedata r:id="rIdTest"/></v:shape></w:pict>']):
+            p = ('<w:p xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                 '<w:pPr><w:jc w:val="center"/></w:pPr><w:r>'+drawing+'</w:r></w:p>')
+            name = f"图片{idx}"
+            sample = self.sample_with_cover(["课题：标题","学生学号","学生姓名"],p)
+            data = self.call("import-template",sample,"--name",name,"--extract-cover","--confirm")
+            folder = Path(data["profile"]).parent
+            block = yaml.safe_load((folder/"cover.yaml").read_text(encoding="utf8"))["blocks"][0]
+            self.assertEqual((block["type"],block["align"],block["width_cm"],block["height_cm"]),
+                             ("image","center",2.5,1))
+            binary = (folder/block["path"]).read_bytes()
+            self.assertEqual(binary,(Path(__file__).resolve().parents[1]/"docs/verification/v2.11/big.png").read_bytes())
+            sample.unlink()
+            (self.work/"photo.png").write_bytes(binary)
+            self.md.write_text("# 课题一\n\n## 正文\n\n![图 1 插图](photo.png){width=3cm}\n",encoding="utf8")
+            report = self.call("build",self.md,"--cover-template",name)
+            for doc, count in [(data["cover"]["preview"],1),(report["docx"],2)]:
+                with ZipFile(doc) as archive:
+                    ids = [e.get("id") for e in ET.fromstring(archive.read("word/document.xml")).findall(".//{*}docPr")]
+                    self.assertEqual(len(set(ids)),count)
+                    media = [n for n in archive.namelist() if n.startswith("word/media/cover-")]
+                    self.assertEqual(archive.read(media[0]),binary)
+                    self.assertIn(media[0].encode(),archive.read("[Content_Types].xml"))
+            sample = self.sample_with_cover(["学号","姓名"],p,external=True)
+            data = self.call("import-template",sample,"--name","外链","--extract-cover")
+            self.assertEqual(data["cover"]["status"],"partial")
+
+    def test_cover_character_style_and_alternate_content(self):
+        pic = ('<w:p xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+               '<w:pPr><w:jc w:val="right"/></w:pPr><mc:AlternateContent><mc:Choice Requires="w">'
+               '<w:r><w:rPr><w:rStyle w:val="TestCoverText"/></w:rPr><w:t>标题原文</w:t></w:r></mc:Choice>'
+               '<mc:Fallback><w:r><w:t>重复文本</w:t></w:r></mc:Fallback></mc:AlternateContent></w:p>')
+        sample = self.sample_with_cover(["学生姓名", "学生学号"],pic)
+        copy = self.root/"styled.docx"
+        with ZipFile(sample) as src, ZipFile(copy, "w") as dst:
+            for name in src.namelist():
+                data = src.read(name)
+                if name == "word/styles.xml":
+                    style = ('<w:style w:type="character" w:styleId="TestCoverText"><w:name w:val="TestCoverText"/>'
+                             '<w:rPr><w:b/><w:rFonts w:eastAsia="黑体"/><w:sz w:val="43"/>'
+                             '<w:spacing w:val="16"/></w:rPr></w:style>')
+                    data = data.replace(b"</w:styles>",style.encode()+b"</w:styles>")
+                dst.writestr(name,data)
+        data = self.call("import-template",copy,"--name","字样","--extract-cover","--confirm")
+        blocks = yaml.safe_load(Path(data["profile"]).with_name("cover.yaml").read_text(encoding="utf8"))["blocks"]
+        self.assertEqual(len(blocks),2)
+        self.assertEqual([blocks[0][k] for k in ("placeholder","align","font","bold","size_pt","character_spacing_pt")],
+                         ["示例文本1","right","黑体",True,21.5,.8])
+
+    def test_field_placeholder_and_overflow(self):
+        path = self.work/"template.yaml"
+        path.write_text("blocks:\n- {type: field, key: project_title, label: 题目, placeholder: 临时题目, required: true}\n",encoding="utf8")
+        self.configure(template=path.name,mode="strict")
+        output = self.work/"single.docx"
+        self.call("cover","-o",output,status=1)
+        blank = self.call("cover","--blank","-o",output)
+        self.assertIn("临时题目","".join(self.document(blank).itertext()))
+        title = "测量"*34
+        self.md.write_text("# "+title+"\n\n## 正文\n\n内容。",encoding="utf8")
+        data = self.call("build",self.md)
+        self.assertTrue(data["cover"]["title_consumed"])
+        p = next(p for p in self.document(data).iter(W+"p") if title in "".join(p.itertext()))
+        self.assertIsNone(p.find(".//"+W+"tab"))
+        for value in ("../outside.png","assets/missing.png","https://example.invalid/x.png"):
+            path.write_text(f"blocks:\n- {{type: image, path: {value}, width_cm: 2, height_cm: 1}}\n",encoding="utf8")
+            self.call("check",self.md,status=1)

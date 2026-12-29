@@ -6,10 +6,10 @@ import zipfile
 from xml.etree import ElementTree as ET
 
 if __package__:
-    from . import profiles, build_reference, style_analysis
+    from . import profiles, build_reference, style_analysis, cover_images
     from .reporting import BuildError
 else:
-    import profiles, build_reference, style_analysis
+    import profiles, build_reference, style_analysis, cover_images
     from reporting import BuildError
 
 W = profiles.W
@@ -193,19 +193,25 @@ def check(obj, keys, where):
             if type(value) is not bool:
                 raise BuildError("E201", f"{where}.{key} 请使用 true 或 false。")
         elif key.endswith(("_cm", "_pt")):
-            minimum = 0 if key.startswith(("space_", "character_")) else 0.1
+            minimum = 0 if key.startswith("space_") else .1
+            if key == "character_spacing_pt":
+                minimum = -79
+            elif key in ("width_cm", "height_cm") and obj.get("type") == "image":
+                minimum = .001
             maximum = 55 if key.endswith("_cm") else 1580
             if type(value) not in (int, float) or not minimum <= value <= maximum:
                 raise BuildError("E201", f"{where}.{key} 尺寸无效。")
-        elif key in ("label", "default", "font", "key", "name"):
+        elif key in ("label", "default", "placeholder", "font", "key", "name", "path", "values_file"):
             if not isinstance(value, str) or not value.strip() or re.search(r"[\x00-\x1f]", value):
                 raise BuildError("E201", f"{where}.{key} 需要单行文字。")
-        elif key in ("align", "value_align") and value != "center":
+        elif key == "align" and value not in ("left", "center", "right", "both", "distribute", "start", "end"):
+            raise BuildError("E201", f"{where}.align 无效。")
+        elif key == "value_align" and value != "center":
             raise BuildError("E201", f"{where}.{key} 当前支持 center。")
 
 
 def rows(template):
-    check(template, ("name", "page", "blocks"), "template")
+    check(template, ("name", "page", "blocks", "values_file"), "template")
     page = template.get("page", {})
     check(page, ("size", "header", "footer", "page_number"), "page")
     if page.get("size", "A4") != "A4" or any(page.get(k, False) is not False for k in ("header", "footer", "page_number")):
@@ -214,15 +220,20 @@ def rows(template):
     if not isinstance(blocks, list) or not blocks:
         raise BuildError("E201", "封面需要非空 blocks 列表。")
     common = {"type", "space_before_cm", "space_after_cm", "font", "size_pt", "line_height_pt", "bold", "align"}
-    field = {"key", "label", "required", "label_bold", "label_width_cm", "value_width_cm", "underline"}
+    field = {"key", "label", "required", "default", "placeholder", "label_bold", "label_width_cm", "value_width_cm", "underline"}
     for i, b in enumerate(blocks):
         where = f"blocks[{i}]"
         kind = b.get("type") if isinstance(b, dict) else None
         if kind == "title":
-            check(b, common | {"key", "default", "character_spacing_pt", "required"}, where)
+            check(b, common | {"key", "default", "placeholder", "character_spacing_pt", "required"}, where)
             yield b
         elif kind == "field":
             check(b, common | field, where)
+            yield b
+        elif kind == "image":
+            check(b, ("type", "path", "width_cm", "height_cm", "align", "space_before_cm", "space_after_cm"), where)
+            if not {"path", "width_cm", "height_cm"} <= b.keys():
+                raise BuildError("E201", f"{where} 需要 path、width_cm、height_cm。")
             yield b
         elif kind == "spacer":
             check(b, ("type", "height_cm"), where)
@@ -236,7 +247,7 @@ def rows(template):
             if layout.get("method", "tab_stops") != "tab_stops" or not isinstance(b.get("fields"), list) or not b["fields"]:
                 raise BuildError("E201", f"{where} 需要 tab_stops 布局和非空 fields。")
             for j, item in enumerate(b["fields"]):
-                check(item, ("key", "label", "required"), f"{where}.fields[{j}]")
+                check(item, ("key", "label", "required", "default", "placeholder"), f"{where}.fields[{j}]")
                 row = dict(b, **layout, **item)
                 row["type"] = "field"
                 if j:
@@ -300,10 +311,18 @@ def prepare(config, project, prof, result, title="", info=None):
     values = {} if mode == "blank" else config.get("values", {})
     if not isinstance(values, dict):
         raise BuildError("E201", "cover.values 需要键值映射。")
+    content = list(rows(template))
+    resources = result.layout["cover_resources"] = []
+    if mode != "blank" and "values_file" in template:
+        mapping = cover_images.local_file(path.parent, template["values_file"])
+        resources.append(mapping)
+        preset = read_yaml(mapping)
+        if not isinstance(preset, dict):
+            raise BuildError("E201", "封面填写文件需要键值映射。")
+        values = {**{k: v for k, v in preset.items() if v is not None}, **values}
     for key, value in values.items():
         if not isinstance(value, str) or re.search(r"[\x00-\x1f]", value):
             raise BuildError("E201", f"cover.values.{key} 请用引号包裹单行文字，保留前导零。")
-    content = list(rows(template))
     keys = set()
     fonts = {}
     missing = []
@@ -316,7 +335,7 @@ def prepare(config, project, prof, result, title="", info=None):
     subtitle = subtitle.replace("\n", " ")
     if config.get("title_part") == "full":
         main, subtitle = title.replace("\n", " "), ""
-    infer = mode != "blank" and policy == "first_h1" and "project_title" not in values
+    infer = mode != "blank" and policy == "first_h1" and main and "project_title" not in values
     reason = None
     if mode == "blank" or policy == "none" or "project_title" not in fields or config.get("repeat_title"):
         reason = "configuration"
@@ -351,12 +370,22 @@ def prepare(config, project, prof, result, title="", info=None):
         if row["type"] == "spacer":
             used += row["height_cm"] * CM
             continue
+        if row["type"] == "image":
+            image = cover_images.local_file(path.parent, row["path"])
+            if image.suffix[1:].lower() not in cover_images.FORMATS or not image.stat().st_size:
+                raise BuildError("E201", f"封面第 {i+1} 块图片为空或格式不支持。")
+            resources.append(image)
+            row["_file"] = image
+            used += (row["height_cm"] + row.get("space_before_cm", 0) + row.get("space_after_cm", 0))*CM + 60
+            if row["width_cm"] * CM > width:
+                result.issue("W511", f"封面第 {i+1} 块图片宽度超出版心。", page=1)
+            continue
         key = row.get("key")
         if not key or key in keys or (row["type"] == "field" and not row.get("label")):
             raise BuildError("E201", f"封面第 {i+1} 行缺少 key、标签或 key 重复。")
         keys.add(key)
         fixed = row.get("default", "")
-        value = fixed if mode == "blank" else values.get(key, fixed)
+        value = row.get("placeholder", fixed) if mode == "blank" else values.get(key, fixed)
         if key == "project_title" and infer:
             value = title
         row["value"] = value
@@ -380,10 +409,20 @@ def prepare(config, project, prof, result, title="", info=None):
             row["indent"] = (width - available - left)//2
             pos = row["indent"] + left
             row["tabs"] = [pos, pos + round(available/2), pos + available]
+            # A centre tab needs clearance on BOTH sides of the value. Keep
+            # the label and editable stops unchanged when shrinking the value.
+            if key == "project_title" and text_width > available * .88:
+                fit = int(size * available * .88 / text_width * 2) / 2
+                if fit >= 9:
+                    row["value_size_pt"] = fit
+                    text_width = units(value, fit)
+                else:
+                    # Very long titles wrap as ordinary text without trailing tabs.
+                    row["wrap_title"] = True
         if text_width > available:
             result.issue("W511", f"{key} 估宽 {text_width/CM:.2f} cm，可用 {available/CM:.2f} cm，请加宽或缩小字号。",
                          field=key, estimated_cm=round(text_width/CM, 2), available_cm=round(available/CM, 2), page=1)
-    if not keys or set(values) - keys:
+    if (not keys and not any(r["type"] == "image" for r in content)) or set(values) - keys:
         raise BuildError("E201", f"封面 {path} 无可用字段或填写项未定义 {', '.join(map(str, set(values)-keys))}。")
     if missing:
         message = "封面缺少必填项 " + "、".join(missing) + "。"
@@ -424,7 +463,7 @@ def run(row, text=None, *, bold=False, underline=False, spacing=0):
             '</w:rPr>' + value + '</w:r>')
 
 
-def paragraph(style, line, content="", *, before=0, after=0, indent=0, tabs=(), end=""):
+def paragraph(style, line, content="", *, before=0, after=0, indent=0, tabs=(), end="", align="center", image=False):
     stops = ""
     if tabs:
         stops = "<w:tabs>" + "".join(f'<w:tab w:val="{kind}" w:pos="{pos}"/>'
@@ -432,8 +471,8 @@ def paragraph(style, line, content="", *, before=0, after=0, indent=0, tabs=(), 
     return (f'<w:p><w:pPr><w:pStyle w:val="{style}"/><w:keepNext w:val="0"/><w:keepLines w:val="0"/>'
             '<w:pageBreakBefore w:val="0"/><w:widowControl w:val="0"/>' + stops +
             f'<w:snapToGrid w:val="0"/><w:spacing w:before="{before}" w:after="{after}" '
-            f'w:line="{line}" w:lineRule="exact"/><w:ind w:left="{indent}" w:firstLine="0" w:firstLineChars="0"/>'
-            f'<w:jc w:val="{"left" if tabs else "center"}"/><w:outlineLvl w:val="9"/>'
+            f'w:line="{line}" w:lineRule="{"atLeast" if image else "exact"}"/><w:ind w:left="{indent}" w:firstLine="0" w:firstLineChars="0"/>'
+            f'<w:jc w:val="{"left" if tabs else align}"/><w:outlineLvl w:val="9"/>'
             + end + "</w:pPr>" + content + "</w:p>")
 
 
@@ -445,6 +484,7 @@ def generate(parts, layout, standalone=False):
     tag = f'<w:style w:type="paragraph" w:styleId="{style}" w:customStyle="1"><w:name w:val="{style}"/></w:style>'
     parts["word/styles.xml"] = styles.replace("</w:styles>", tag+"</w:styles>").encode()
     xml = []
+    drawings = cover_images.register(parts, layout["cover_rows"])
     for i, row in enumerate(layout["cover_rows"]):
         end = section(layout) if not standalone and i == len(layout["cover_rows"])-1 else ""
         if row["type"] == "spacer":
@@ -454,6 +494,11 @@ def generate(parts, layout, standalone=False):
         if not i and before:
             xml.append(paragraph(style, before))
             before = 0
+        if row["type"] == "image":
+            xml.append(paragraph(style, round(row["height_cm"]*CM), next(drawings), before=before,
+                                 after=round(CM*row.get("space_after_cm", 0)), align=row.get("align", "center"),
+                                 image=True, end=end))
+            continue
         value = row["value"]
         bold = row.get("bold", False)
         anchored = row["key"] == "project_title"
@@ -465,17 +510,19 @@ def generate(parts, layout, standalone=False):
             label = row["label"]
             label_bold = row.get("label_bold", bold)
             underline = row.get("underline", True)
-            if len(label) == 2 and row["tabs"][0]-row["indent"] > row["size_pt"]*70:
-                content = run(row, label[0], bold=label_bold, spacing=row["size_pt"]*1.1)
-                content += run(row, label[1], bold=label_bold)
+            content = run(row, label, bold=label_bold)
+            if row.get("wrap_title"):
+                content += start_mark + run(row, value, bold=bold, underline=underline) + end_mark
             else:
-                content = run(row, label, bold=label_bold)
-            content += run(row) + run(row, underline=underline)
-            content += start_mark + run(row, value, bold=bold, underline=underline) + end_mark
-            content += run(row, underline=underline)
+                value_row = dict(row, size_pt=row.get("value_size_pt", row["size_pt"]))
+                content += run(row) + run(row, underline=underline)
+                content += start_mark + run(value_row, value, bold=bold, underline=underline) + end_mark
+                content += run(row, underline=underline)
         xml.append(paragraph(style, round(row["line_height_pt"]*20), content,
                              before=before, after=round(CM*row.get("space_after_cm", 0)),
-                             indent=row.get("indent", 0), tabs=row.get("tabs", ()), end=end))
+                             indent=0 if row.get("wrap_title") else row.get("indent", 0),
+                             tabs=() if row.get("wrap_title") else row.get("tabs", ()),
+                             align=row.get("align", "center"), end=end))
     return "".join(xml)
 
 
@@ -551,7 +598,7 @@ def inspect_pdf(pdf, layout):
     issues = []
     missing = []
     for row in layout["cover_rows"]:
-        if row["type"] == "spacer":
+        if row["type"] in ("spacer", "image"):
             continue
         value = compact(row["value"])
         token = compact(row.get("label", "")) + value
@@ -575,9 +622,20 @@ def inspect_pdf(pdf, layout):
     return issues
 
 
-LABELS = {"课程名称": "course", "实验名称": "experiment", "课题名称": "project_title", "项目名称": "project_title", "题目": "project_title",
-          "学院": "college", "专业": "major", "班级": "class", "学号": "student_id",
-          "姓名": "author", "指导教师": "supervisor", "指导老师": "supervisor", "日期": "date"}
+LABELS = {
+    "课程名称": "course", "实验名称": "experiment",
+    **dict.fromkeys(("课题名称", "课题题目", "设计题目", "设计课题", "项目名称", "项目标题", "报告题目",
+                     "论文题目", "课题", "题目", "设计名称", "项目题目", "课程设计题目", "毕业设计题目"), "project_title"),
+    **dict.fromkeys(("学院", "院系", "院（系）", "院(系)", "院别", "所在学院", "学生学院", "学院名称"), "college"),
+    **dict.fromkeys(("专业", "所学专业", "专业名称", "学生专业"), "major"),
+    **dict.fromkeys(("班级", "行政班级", "所在班级", "学生班级"), "class"),
+    **dict.fromkeys(("学号", "学生学号", "学生编号", "学籍号"), "student_id"),
+    **dict.fromkeys(("姓名", "学生姓名", "作者姓名", "学生名字", "作者"), "author"),
+    **dict.fromkeys(("指导教师", "指导老师", "指导教师姓名", "指导老师姓名", "导师", "指导导师"), "supervisor"),
+    "年级": "grade", "日期": "date", "完成日期": "date", "提交日期": "date"
+}
+LABEL_PREFIXES = sorted(LABELS, key=len, reverse=True)
+PERSONAL = {"college", "major", "class", "student_id", "author", "supervisor", "grade"}
 
 
 def preview(docx, item, renderer):
@@ -614,32 +672,54 @@ def preview(docx, item, renderer):
 
 
 def _lines(p):
-    """Keep each manual line's first visible run and the blank lines between runs."""
-    first, text = None, ""
-    for run_node in p.iter(W+"r"):
-        for child in run_node:
-            if child.tag == W+"t":
-                text += child.text or ""
-                if first is None and text.strip():
-                    first = run_node
-            elif child.tag == W+"br" and child.get(W+"type") == "page":
-                if text.strip():
-                    yield first, text
-                return
-            elif child.tag in (W+"cr", W+"br") and child.get(W+"type", "textWrapping") == "textWrapping":
+    """Yield manual lines and pictures in source order. Ignore alternate fallbacks."""
+    def items(node, current=None):
+        if node.tag == W+"r":
+            current = node
+        if node.tag in (W+"drawing", W+"pict", W+"t", W+"br", W+"cr", W+"tab"):
+            yield current, node
+        elif node.tag.endswith("}AlternateContent"):
+            if len(node):
+                yield from items(node[0], current)
+        elif node.tag not in (W+"pPr", W+"rPr", W+"del", W+"moveFrom"):
+            for child in node:
+                yield from items(child, current)
+
+    first, text, picture = None, "", False
+    for run_node, child in items(p):
+        if child.tag in (W+"t", W+"tab"):
+            text += "\t" if child.tag == W+"tab" else child.text or ""
+            if first is None and text.strip():
+                first = run_node
+        elif child.tag in (W+"drawing", W+"pict"):
+            if text.strip():
+                yield first, text
+            yield run_node, child
+            first, text, picture = None, "", True
+        elif child.tag == W+"br" and child.get(W+"type") == "page":
+            if text.strip():
+                yield first, text
+            return
+        elif child.get(W+"type", "textWrapping") == "textWrapping":
+            if not picture or text.strip():
                 yield first if first is not None else run_node, text
-                first, text = None, ""
-    yield first, text
+            first, text, picture = None, "", False
+    if not picture or text.strip():
+        yield first, text
 
 
-def _tab_stops(p, sid, by_id):
-    """Resolve inherited tab positions and explicit clear entries in document order."""
+def _inherited(sid, by_id):
     chain = []
     while sid in by_id and sid not in chain:
         chain.append(sid)
         sid = style_analysis.val(by_id[sid], "basedOn")
+    return [by_id[key] for key in reversed(chain)]
+
+
+def _tab_stops(p, sid, by_id):
+    """Resolve inherited tab positions and explicit clear entries in document order."""
     stops = {}
-    for node in [by_id[key] for key in reversed(chain)] + [p]:
+    for node in _inherited(sid, by_id) + [p]:
         for stop in node.findall(W+"pPr/"+W+"tabs/"+W+"tab"):
             pos = int(stop.get(W+"pos", "0"))
             kind = stop.get(W+"val")
@@ -661,14 +741,20 @@ def _group(blocks, pending, width):
             grouped.append(row)
             continue
         group = [row]
-        while blocks and blocks[0].get("_signature") == marker:
+        while blocks:
+            if (len(blocks) >= 2 and blocks[0]["type"] == "spacer"
+                    and blocks[1].get("_signature") == marker):
+                gap = blocks.popleft()["height_cm"]
+                blocks[0]["space_before_cm"] = blocks[0].get("space_before_cm", 0) + gap
+            if blocks[0].get("_signature") != marker:
+                break
             blocks[0].pop("_signature")
             group.append(blocks.popleft())
         indexes = [r.pop("_index") for r in group]
-        if len(group) < 3:
+        if len(group) < 2:
             grouped.extend(group)
             for i, r in zip(indexes, group):
-                pending.append(dict(index=i, mapped_key=r["key"], reason="连续一致的署名不足三行", action="保留独立字段"))
+                pending.append(dict(index=i, mapped_key=r["key"], reason="独立署名行", action="保留独立字段"))
             continue
         size = row["size_pt"]
         minimum = (max(units(r["label"], size) for r in group) + 140)/CM
@@ -682,17 +768,42 @@ def _group(blocks, pending, width):
         common = {k: row[k] for k in ("size_pt", "font", "line_height_pt", "label_bold", "space_before_cm") if k in row}
         common["space_after_cm"] = group[-1].get("space_after_cm", 0)
         gaps = [max(a.get("space_after_cm", 0), b.get("space_before_cm", 0)) for a,b in zip(group,group[1:])]
-        common["line_height_pt"] += round(sum(gaps)/len(gaps)*CM/20, 2)
+        common["line_height_pt"] = round(max(size*1.65, common["line_height_pt"] + sum(gaps)/len(gaps)*CM/20), 2)
         grouped.append(dict(type="field_group", fields=fields, layout=layout, **common))
     return grouped
 
 
+def _position_signatures(blocks, height):
+    """Add space above compact signature groups, reserving room for bottom text."""
+    def measure(block):
+        if block["type"] == "spacer":
+            return block["height_cm"]
+        lines = len(block.get("fields", [None]))
+        cm = block["height_cm"] if block["type"] == "image" else block["line_height_pt"] * lines * 20 / CM
+        return cm + block.get("space_before_cm", 0) + block.get("space_after_cm", 0)
+
+    for i, block in enumerate(blocks):
+        if block["type"] == "field_group":
+            above = sum(map(measure, blocks[:i]))
+            gap = block.get("space_before_cm", 0)
+            extra = min(.59*height - above - gap, height - sum(map(measure, blocks)) - .7)
+            if extra > 0:
+                block["space_before_cm"] = round(gap + extra, 3)
+            break
+
+
 def extract(sample, folder, policy="safe"):
-    """Extract a bounded first page. Persist only labels and permitted fixed titles."""
-    import yaml
+    """Extract the bounded first page without persisting source text."""
     with zipfile.ZipFile(sample) as z:
         body = ET.fromstring(z.read("word/document.xml")).find(W+"body")
         styles = ET.fromstring(z.read("word/styles.xml"))
+        targets = {rel.get("Id"): rel.get("Target", "") for rel in ET.fromstring(z.read(cover_images.RELS))
+                   if rel.get("Type", "").endswith("/image") and rel.get("TargetMode", "Internal") == "Internal"}
+        return _extract(body, styles, z, targets, folder)
+
+
+def _extract(body, styles, archive, targets, folder):
+    import yaml
     end = style_analysis.boundary(body)
     if not end and body.findall(W+"p") and all(style_analysis.val(p, "pPr/pStyle", "").startswith("MdrCover")
                        for p in body.findall(W+"p")):
@@ -700,16 +811,16 @@ def extract(sample, folder, policy="safe"):
     if not end:
         return dict(status="skipped", reason="首页无明确分页或分节边界，已跳过封面。")
     unsupported = sorted({n.tag.split("}")[-1] for p in body[:end] for n in p.iter()
-                          if n.tag in {W+t for t in ("tbl", "drawing", "object", "pict", "txbxContent", "altChunk")}})
+                          if n.tag in {W+t for t in ("tbl", "object", "txbxContent", "altChunk")}})
     if unsupported:
         return dict(status="skipped", reason="首页含复杂对象，仅导入正文。", unsupported=unsupported)
     blocks, pending, keys = [], [], set()
-    fixed = {"institution": {"示例大学"}, "report_type": {"课程设计报告", "实验报告", "实习报告", "研究报告"}}
+    assets, placeholders = {}, {}
+    image_errors = []
     effective = style_analysis.formats(styles, [])
     default = next((s.get(W+"styleId") for s in styles.findall(W+"style")
                     if s.get(W+"default") in ("1", "true") and s.get(W+"type") == "paragraph"), "Normal")
     by_id = {s.get(W+"styleId"): s for s in styles.findall(W+"style")}
-    retained = []
     mar = body.find(W+"sectPr/"+W+"pgMar")
     width = (11906 - sum(int(mar.get(W+k, 1440)) if mar is not None else 1440 for k in ("left","right")))/CM
 
@@ -729,8 +840,13 @@ def extract(sample, folder, policy="safe"):
         for j, (first, raw) in enumerate(lines):
             props = base.copy()
             if first is not None:
+                # Overlay only explicitly inherited character properties. Document
+                # defaults in formats() must not reset the paragraph alignment.
+                char_style = style_analysis.val(first, "rPr/rStyle")
+                for style in _inherited(char_style, by_id):
+                    props.update(style_analysis.properties(style))
                 props.update(style_analysis.properties(first))
-            text = "".join(raw.split())
+            text = "".join(raw.split()) if isinstance(raw, str) else None
             size = int(props.get("sz", 28))/2
             rule = props.get("spacing.lineRule", "auto")
             line = int(props.get("spacing.line", 240))
@@ -742,6 +858,19 @@ def extract(sample, folder, policy="safe"):
                 height = size*1.2*line/240
             before = int(props.get("spacing.before", 0)) if not j else 0
             after = int(props.get("spacing.after", 0)) if j == len(lines)-1 else 0
+            align = props.get("jc", "left")
+            if align not in ("left", "right", "center", "both", "distribute", "start", "end"):
+                align = "left"
+            if text is None:
+                try:
+                    image = cover_images.extract(archive, targets, raw, assets)
+                except (ValueError, KeyError) as exc:
+                    image_errors.append(i)
+                    note(i, None, str(exc), "请检查原图和嵌入关系")
+                    continue
+                image.update(align=align, space_before_cm=round(before/CM, 3), space_after_cm=round(after/CM, 3))
+                blocks.append(image)
+                continue
             if not text:
                 cm = (height*20+before+after)/CM
                 if cm >= .1:
@@ -757,58 +886,63 @@ def extract(sample, folder, policy="safe"):
             if after:
                 row["space_after_cm"] = round(after/CM, 3)
             bold = props.get("b") in ("1", "true", "on")
-            label = next((k for k in LABELS if text.startswith(k)), None)
-            if label:
-                key = LABELS[label]
-                if key in keys:
-                    note(i, key, "重复字段")
-                    continue
-                colon = "：" if text[len(label):].startswith(("：", ":")) else ""
-                row.update(type="field", key=key, label=label+colon, label_bold=bold,
-                           underline=any(n.get(W+"val") != "none" for n in p.iter(W+"u")) or "_" in text,
-                           required=key in ("project_title", "student_id", "author"))
+            normalized = text.replace(":", "").replace("：", "")
+            label = next((k for k in LABEL_PREFIXES if normalized.startswith(k)), None)
+            key = LABELS.get(label)
+            if key in keys:
+                note(i, key, "重复字段", "按独立占位文字保留")
+                key = label = None
+            if not label or key == "project_title":
+                n = len(placeholders)+1
+                key = key or f"text_{n}"
+                placeholders[key] = f"示例文本{n}"
+                # The project line is a centred title, without the original label or tabs.
+                row.update(type="title", key=key, bold=bold, required=True, placeholder=placeholders[key],
+                           align="center" if key == "project_title" else align)
+                spacing = int(props.get("spacing.val", 0))
+                if spacing:
+                    row["character_spacing_pt"] = spacing/20
+            else:
+                row.update(type="field", key=key, label=label, label_bold=bold, underline=True,
+                           required=key in ("student_id", "author"))
                 stops = _tab_stops(p, sid, by_id)
                 indent = int(props.get("ind.left", 0))
                 left, center, right = (stops.get(k, 0) for k in ("left", "center", "right"))
-                if (left-indent > units(row["label"], size) and left < center < right <= width*CM+1
+                if (left-indent > units(label, size) and left < center < right <= width*CM+1
                         and abs(left+right-2*center) < 40):
                     row["label_width_cm"] = round((left-indent)/CM, 3)
                     row["value_width_cm"] = round((right-left)/CM, 3)
                 else:
-                    row["underline"] = True
                     note(i, key, "缺少可靠制表位", "按版心估算列宽")
-                if key != "project_title":
-                    row.update(_index=i, _signature=(indent, size, row["font"], row.get("value_width_cm"),
-                                                    row.get("label_width_cm"), row["underline"]))
-            elif props.get("jc") == "center" and not keys.intersection(LABELS.values()) and len(keys) < 2:
-                key = "institution" if not keys and not text.endswith("报告") else "report_type"
-                if key in keys:
-                    note(i, key, "标题归属不明确")
-                    continue
-                row.update(type="title", key=key, bold=bold)
-                pattern = r"[\u4e00-\u9fff]{2,18}(?:大学|学院|学校)" if key == "institution" else r"[\u4e00-\u9fff]{0,16}(?:课程设计|实验|实习|实践|研究|设计)报告"
-                if text in fixed[key]:
-                    row["default"] = text
-                elif policy == "faithful" and re.fullmatch(pattern, text) and not any(k in text for k in LABELS):
-                    row["default"] = text
-                    retained.append(key)
-                else:
-                    note(i, key, "居中标题待确认")
-                spacing = int(props.get("spacing.val", 0))
-                if spacing > 0:
-                    row["character_spacing_pt"] = spacing/20
-                elif len(text) > 1 and raw.strip() != text:
-                    row["character_spacing_pt"] = round((units(raw.strip(), size)-units(text, size))/20/(len(text)-1), 2)
-            else:
-                note(i, None, "无法安全映射")
-                continue
+                if key in PERSONAL:
+                    row.update(_index=i, _signature="personal")
             keys.add(key)
             blocks.append(row)
-    if not keys.intersection(LABELS.values()):
-        return dict(status="skipped", reason="未识别可安全复用的署名或课题字段。")
+
+    personal = keys & PERSONAL
+    details = dict(fields=sorted(keys), review_paragraphs=sorted({r["index"] for r in pending}),
+                   review_items=pending, text_policy="placeholder", retained_fields=[],
+                   placeholders=placeholders, images=len(assets))
+    if not ({"author", "student_id"} <= personal or len(personal) >= 3):
+        return dict(status="partial", reason="署名信息不足，请提供姓名和学号，或至少三种不同的个人信息项。", **details)
+    if image_errors:
+        return dict(status="partial", reason="有图片无法提取，请核对原始封面的内嵌图片。", **details)
+
     blocks = _group(blocks, pending, width)
-    target = folder / "cover.yaml"
-    target.write_text(yaml.safe_dump(dict(blocks=blocks), allow_unicode=True, sort_keys=False), encoding="utf8")
-    return dict(status="extracted", fields=sorted(keys), review_paragraphs=sorted({r["index"] for r in pending}),
-                review_items=pending, text_policy=policy, retained_fields=retained,
-                note="预设含来源固定文字，请核对。" if retained else "待确认标题请在 cover.yaml 填写 default。")
+    details["review_paragraphs"] = sorted({r["index"] for r in pending})
+    height = (16838 - sum(int(mar.get(W+k, 1440)) if mar is not None else 1440 for k in ("top","bottom")))/CM
+    _position_signatures(blocks, height)
+    mapping = ["# 在冒号后填写正式值。留空表示未设置，学号等字符串请加引号。"]
+    for row in rows({"blocks": blocks}):
+        if "key" in row:
+            mapping.append(f'{row["key"]}:  # {row.get("placeholder") or row["label"]}')
+    values_file = "cover-values.yaml"
+    (folder / values_file).write_text("\n".join(mapping)+"\n", encoding="utf8")
+    if assets:
+        (folder / "assets").mkdir(exist_ok=True)
+        for name, data in assets.items():
+            (folder / name).write_bytes(data)
+    template = dict(values_file=values_file, blocks=blocks)
+    (folder / "cover.yaml").write_text(yaml.safe_dump(template, allow_unicode=True, sort_keys=False), encoding="utf8")
+    return dict(status="extracted", values_file=values_file, **details,
+                note="在 cover-values.yaml 中按占位词填写正式值。分享前请检查图片内容和填写文件。")

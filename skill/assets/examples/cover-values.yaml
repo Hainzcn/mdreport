@@ -1,0 +1,9 @@
+# 在冒号后填写正式值。留空表示未设置，学号等字符串请加引号。
+text_1:  # 示例文本1
+text_2:  # 示例文本2
+project_title:  # 示例文本3，留空时可从 Markdown 一级标题提取
+college:  # 学院
+major:  # 专业
+class:  # 班级
+student_id:  # 学号
+author:  # 姓名

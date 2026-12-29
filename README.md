@@ -332,7 +332,7 @@ python src/mdreport.py cover [--project <dir>] [--template course] [--blank] -o 
 | `--review-pages` | build | 指定高清页，页码从 1 开始，逗号分隔，自动启用预览 |
 | `--review-against`、`--reviewed-pages` | build | 基准日志与已实际复核的基准页码 |
 | `--cover`、`--cover-template`、`--cover-value` | build、check | 本次启用封面、选择布局或覆盖单个 `key=value`，可用 `--no-cover` 单独关闭 |
-| `--cover-text` | import-template | 配合 `--extract-cover`，默认 `safe`，选择 `faithful` 可保留高置信度机构和报告类型。加 `--review` 查看预览 |
+| `--cover-text` | import-template | 配合 `--extract-cover`，兼容旧命令，`safe` 和 `faithful` 均按原顺序生成占位词。加 `--review` 查看预览 |
 | `--caption-number-mode` | build、check、sync | `keep` 默认保留手写跳号，`auto` 按对象顺序编号 |
 | `--caption-numbering` | build、check、sync | `continuous` 默认连续编号，`chapter` 按有编号的标题一重新计数，覆盖 `numbering.captions` |
 | `--preflight` | Markdown 的 build、check | 同时检查题注、占位和转义，可分别用 `--check-captions`、`--check-placeholders`、`--check-escaping` |
@@ -567,6 +567,8 @@ python src/mdreport.py cover --template course --blank -o 空白封面.docx --re
 python src/mdreport.py build 报告.md --profile default --cover-template "user:课程设计" --review --agent
 ~~~
 
+确认前检查 `summary.cover_ready`。封面提取成功后，`cover.yaml` 保存版式，`cover-values.yaml` 按占位词注释填写正式值。`--blank` 显示占位词，正式导出不会回填占位词。原图保存在 `assets/`，共享前检查图片和填写内容。署名缺失或无法处理封面时，顶层返回 `partial`，确认只保存正文预设。另有可直接复制的[三行标题、五行署名布局](skill/assets/examples/cover.yaml)和[配套填写文件](skill/assets/examples/cover-values.yaml)。
+
 最后一条命令直接组合内置正文和个人封面。正文页码默认从 1 开始，模板中已有起始页码时沿用该值，项目可用 `cover.body_page_start` 覆盖。试运行预览保存在独立临时目录，查看 `cover.preview`、`cover.review.images` 和 `review_items`。核对后可删除预览目录。标题中的 `<br>` 默认分隔课题与副标题。W516 提示封面后可能残留手写信息，默认不会删除。
 
 需要长期复用时，在项目的 `mdreport.yaml` 写入下列配置。课题默认取文档题目。省略 `template` 时优先使用随预设保存的封面。详见[封面配置](skill/references/covers.md)。
@@ -630,7 +632,7 @@ python src/build_reference.py 样板.docx 参考.docx
 ## 已知限制
 
 - **目录和交叉引用。** Word 与 LibreOffice 可按不同方式分页。使用 `--page-cache word` 时若 Word 无法测量页码，会明确报告 W409。文档仍含可更新的目录。交付前核对目标应用中的实际分页。
-- **样板和分节。** 导入仅采用最后一节的页面设置与简单页眉页脚，页眉页脚中的文字需自行核对。含图片或外部关系的复杂页眉页脚会跳过。用户级预设会清除旧页眉页脚文字并重建页码域。规则首页可选提取，校徽、文本框和表格等复杂封面暂不自动复用。
+- **样板和分节。** 导入仅采用最后一节的页面设置与简单页眉页脚，页眉页脚中的文字需自行核对。含图片或外部关系的复杂页眉页脚会跳过。用户级预设会清除旧页眉页脚文字并重建页码域。规则首页可选提取，支持普通内嵌图片，含文本框或表格的复杂封面会提示跳过。
 - **公式依赖 pandoc 的 OMML 转换**，字体与编号规则由模板决定。
 - **不支持单元格合并。** Markdown 表格语法不具备该能力，需要合并时应在 Word 中另行处理。
 - **列宽为启发式估算。** 基于字符宽度的近似值，内容极长或中英混排比例特殊时可能仍需人工微调。

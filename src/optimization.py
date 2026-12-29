@@ -156,7 +156,8 @@ def fingerprint(path):
 def inputs(result, md, prof):
     trace = result.trace
     paths = [*prof.get("chain", []), trace["reference"], prof.get("user_config"),
-             result.layout.get("project_config"), result.layout.get("cover_template")]
+             result.layout.get("project_config"), result.layout.get("cover_template"),
+             *result.layout.get("cover_resources", [])]
     args = result.layout.get("citation_args", [])
     paths += [args[i+1] for i, flag in enumerate(args) if flag in ("--bibliography","--csl")]
     paths += [md.parent / item["path"] for item in result.layout["image_requests_all"]
