@@ -134,6 +134,7 @@ def import_sample(sample, root, name, overrides, confirm, default_config, valida
         raise BuildError("E204", f"模板已存在，请复用 --profile {name} 或换一个新名称。")
     import yaml
     cfg = {k: dict(v) if isinstance(v, dict) else v for k, v in default_config.items()}
+    cfg.pop("mermaid", None)  # Keep imported profiles eligible for personal theme preferences.
     fallback = cfg["reference"]["file"]
     cfg["reference"] = {"file": "reference.docx"}
     for role, item in info["mapping"].items():

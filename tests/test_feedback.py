@@ -56,9 +56,7 @@ class Feedback(unittest.TestCase):
         self.assertEqual(items[-1]["lines"], [21])
         self.assertEqual(self.md.read_text(encoding="utf-8"), text)
 
-    def test_mermaid_degradation(self):
-        data = self.build("# 示例\n\n~~~mermaid\nflowchart LR\n A --> B\n~~~", command="check")
-        self.assertEqual(data["diagnostics"][0]["code"], "W114")
+    def test_mermaid_comments(self):
         data = self.build("# 示例\n\n<!--\nflowchart LR\n A --> B\n B --> C\n-->", code=1)
         self.assertIn("E110", [i["code"] for i in data["diagnostics"]])
         self.assertFalse(self.md.with_suffix(".docx").exists())

@@ -63,6 +63,20 @@ class ProjectConfig(unittest.TestCase):
         self.assertFalse(data["diagnostics"])
         self.assertFalse(self.md.with_suffix(".docx").exists())
 
+    def test_mermaid_project_override(self):
+        self.config.write_text("profile: academic\nmermaid: {theme: colorful}", encoding="utf8")
+        self.assertEqual(self.build_options()["options"]["mermaid_theme"], "colorful")
+        self.assertNotIn("mermaid_theme", self.build_options("--no-project-config")["options"])
+        self.md.write_text("# 报告\n\n~~~mermaid\ngraph LR\n A --> B\n~~~", encoding="utf8")
+        with patch.object(mdreport.diagrams, "runtime", return_value=("node", "20")), \
+                patch.object(mdreport.diagrams, "render", return_value=dict(png=b"png", kind="graph")) as run:
+            self.assertEqual(self.call(command="check")["mermaid"]["theme"], "colorful")
+            self.assertEqual(run.call_args.args[-1], "colorful")
+        self.config.write_text("mermaid: {theme: typo}", encoding="utf8")
+        self.assertEqual(self.call(command="check", status=1)["diagnostics"][0]["code"], "E201")
+        self.config.write_text("extends: academic\nmermaid: {theme: forest}", encoding="utf8")
+        self.assertNotIn("project_config", self.build_options()["options"])
+
     def test_legacy_profile_and_validation(self):
         self.config.write_text("extends: academic", encoding="utf8")
         self.assertNotIn("project_config", self.build_options()["options"])

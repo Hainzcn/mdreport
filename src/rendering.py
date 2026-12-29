@@ -36,10 +36,10 @@ def tool_version(executable):
         raise RuntimeError("缺少 soffice.com，无法读取版本")
     result = subprocess.run([executable, "--version"], capture_output=True, timeout=8)
     output = (result.stdout or result.stderr or b"").decode("utf-8", "replace")
-    match = re.search(r"\b\d+(?:\.\d+)+", output)
+    match = re.search(r"\bv?(\d+(?:\.\d+)+)", output)
     if result.returncode or not match:
         raise RuntimeError(output.strip() or "无法读取版本")
-    return match[0]
+    return match[1]
 
 
 def _office_profile(work):

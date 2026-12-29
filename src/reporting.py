@@ -97,6 +97,8 @@ class Result:
             data["project_config"] = self.layout["project_config"]
         if self.source:
             data["source"] = self.source
+        if "mermaid" in self.trace:
+            data["mermaid"] = self.trace["mermaid"]
         if self.features:
             data["features"] = self.features
         if self.cache:
@@ -141,6 +143,9 @@ class Result:
         if self.pdf:
             print(f"PDF: {self.pdf}")
         summary = []
+        if self.source.get("mermaid"):
+            themes = dict.fromkeys(row["theme"] for row in self.trace["mermaid"]["diagrams"])
+            summary.append(f"Mermaid: {self.source['mermaid']} ({', '.join(themes)})")
         if self.pages is not None:
             summary.append(f"pages: {self.pages}")
         if agent:

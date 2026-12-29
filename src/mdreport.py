@@ -24,6 +24,7 @@ if __name__ == "__main__":
 sys.path.insert(0, str(HERE))
 
 import environment
+import diagrams
 import optimization
 import history  # noqa: E402
 import docxpost  # noqa: E402
@@ -64,6 +65,7 @@ def project_defaults(args, root, options):
         keys = {"profile", "bibliography", "csl", "toc", "toc_depth"}
         if not keys.intersection(data) and ("extends" in data or "reference" in data):
             return  # A legacy profile with this filename still requires --profile.
+        keys.add("mermaid")
         for name in data:
             if name not in keys:
                 raise ValueError(f"不支持项目字段 {name}，排版设置请放入单独的 profile 文件")
@@ -73,6 +75,10 @@ def project_defaults(args, root, options):
                 raise ValueError(f"{name} 需要非空字符串")
             return value
 
+        if "mermaid" in data:
+            theme = diagrams.settings(data["mermaid"]).get("theme")
+            if theme:
+                options["mermaid_theme"] = theme
         if "profile" in data and args.profile is DEFAULT_PROFILE:
             name = string("profile", data["profile"])
             if name in profiles.BUNDLED:
@@ -104,7 +110,7 @@ def project_defaults(args, root, options):
 
 
 def configured_profile(path, *, automatic=False):
-    """Load personal review defaults only for the requested build/check/doctor."""
+    """Load personal preferences only for the requested build/check/doctor."""
     location = os.getenv("MDREPORT_CONFIG")
     user = {}
     source = None
@@ -115,14 +121,15 @@ def configured_profile(path, *, automatic=False):
                 raise BuildError("E200", "缺少 PyYAML，请运行 python -m pip install PyYAML")
             try:
                 data = yaml.safe_load(config.read_text(encoding="utf-8-sig"))
-                if not isinstance(data, dict) or set(data) != {"review"}:
-                    raise ValueError("用户配置仅支持 review，模板请用 --profile 指定")
-                user = data["review"]
-                review_config.resolve(user)
+                if not isinstance(data, dict) or not data or not set(data) <= {"review", "mermaid"}:
+                    raise ValueError("用户配置仅支持 review 和 mermaid，模板请用 --profile 指定")
+                review_config.resolve(data.get("review", {}))
+                diagrams.settings(data.get("mermaid", {}), personal=True)
+                user = data
                 source = str(config.resolve())
             except (OSError, ValueError, yaml.YAMLError) as exc:
                 raise BuildError("E201", f"请检查用户配置 {config}。{exc}") from exc
-    prof = load_profile(path, user=user)
+    prof = load_profile(path, user=user.get("review"), themes=user.get("mermaid"))
     if automatic:
         # A report directory cannot opt into executable readers/filters or template writes.
         pandoc = prof["raw"].get("pandoc", {})
@@ -137,7 +144,7 @@ def configured_profile(path, *, automatic=False):
     return prof
 
 
-def load_profile(path: Path, parents=(), *, user=None) -> dict:
+def load_profile(path: Path, parents=(), *, user=None, themes=None) -> dict:
     if yaml is None:
         raise BuildError("E200", "缺少 PyYAML，请运行 python -m pip install PyYAML")
     path = path.resolve()
@@ -149,6 +156,12 @@ def load_profile(path: Path, parents=(), *, user=None) -> dict:
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         raise BuildError("E201", f"请检查 YAML 配置 {path}。{exc}") from exc
     chain = [str(path)]
+    themes = themes or {}
+    try:
+        declared = diagrams.settings(raw.get("mermaid", {})).get("theme") if isinstance(raw, dict) else None
+    except ValueError as exc:
+        raise BuildError("E201", f"{path}。{exc}") from exc
+    inherited_theme = themes.get("theme", "default")
     if isinstance(raw, dict) and "extends" in raw:
         parent = raw.pop("extends")
         if not isinstance(parent, str) or not parent.strip():
@@ -158,7 +171,8 @@ def load_profile(path: Path, parents=(), *, user=None) -> dict:
             if Path(parent).suffix.lower() not in (".yaml", ".yml"):
                 raise BuildError("E201", f"未找到内置配置 {parent}，也可使用相对 YAML 路径。")
             base_path = path.parent / parent
-        inherited = load_profile(base_path, (*parents, path), user=user)
+        inherited = load_profile(base_path, (*parents, path), user=user, themes=themes)
+        inherited_theme = inherited["mermaid_theme"]
         chain += inherited["chain"]
         base = inherited["raw"]
         for key, value in raw.items():
@@ -174,6 +188,16 @@ def load_profile(path: Path, parents=(), *, user=None) -> dict:
         raw = base
     if not isinstance(raw, dict) or not isinstance(raw.get("reference"), dict) or not raw["reference"].get("file"):
         raise BuildError("E201", f"请在 {path} 指定 reference.file")
+
+    # Each bundled profile has an independent personal default, even though
+    # academic inherits its Word formatting from default.
+    bundled = next((k for k, p in profiles.BUNDLED.items() if path == p.resolve()), None)
+    per_profile = themes.get("profiles", {})
+    if bundled:
+        theme = per_profile.get(bundled, themes.get("theme", declared or "default"))
+    else:
+        name = path.parent.name if path.name == "profile.yaml" else path.stem
+        theme = declared or per_profile.get(name, inherited_theme)
 
     for key in ("file", "source"):
         if raw["reference"].get(key):
@@ -261,7 +285,7 @@ def load_profile(path: Path, parents=(), *, user=None) -> dict:
             re.compile(cfg[key])
         except (re.error, TypeError) as exc:
             raise BuildError("E201", f"请修正 {path} 中的正则表达式 {key}。{exc}") from exc
-    return {"raw": raw, "cfg": cfg, "review": review, "chain": chain}
+    return {"raw": raw, "cfg": cfg, "review": review, "chain": chain, "mermaid_theme": theme}
 
 
 def ensure_reference(raw: dict, force=False, *, inspect_only=False) -> Path:
@@ -305,7 +329,13 @@ def run_pandoc(md: Path, out: Path, ref: Path, raw: dict, result: Result):
     text = result.layout.get("pandoc_text")
     if text is not None:
         cmd[1] = "-"
-    r = subprocess.run(cmd, capture_output=True, input=text.encode("utf8") if text is not None else None)
+    with ExitStack() as stack:
+        if out and result.layout.get("diagram_images"):
+            folder = Path(stack.enter_context(TemporaryDirectory(prefix="mdreport-images-")))
+            for name, data in result.layout["diagram_images"].items():
+                (folder / name).write_bytes(data)
+            cmd[cmd.index("--resource-path")+1] = os.pathsep.join((str(folder), str(md.parent)))
+        r = subprocess.run(cmd, capture_output=True, input=text.encode("utf8") if text is not None else None)
     messages = r.stderr.decode("utf-8", "replace").strip()
     result.trace["pandoc"] = dict(returncode=r.returncode, stderr=messages)
     other = []
@@ -346,7 +376,13 @@ def parse_md(md: Path, cfg: dict, result: Result):
     if text is None:
         text = md.read_text(encoding="utf-8-sig")
     lines = text.splitlines()
-    masked = source_checks.mask_blocks(lines, result)
+    fences = {}
+    masked = source_checks.mask_blocks(lines, result, fences)
+    for line in fences:
+        try:
+            masked[line-1] = source_checks.diagram_image(lines[line-1], line)
+        except ValueError as exc:
+            result.issue("E123", str(exc), line=line, subtype="mermaid_attributes")
     headings, captions, images = [], [], []
     caption = re.compile(cfg["table_caption_pattern"])
     for i, line in enumerate(masked, 1):
@@ -362,7 +398,7 @@ def parse_md(md: Path, cfg: dict, result: Result):
             path = re.sub(r"""\s+(?:"[^"]*"|'[^']*')$""", "", match[2].strip()).strip("<>")
             if not re.match(r"(?:https?://|data:)", path, re.I):
                 images.append((i, unquote(path)))
-    return dict(lines=lines, masked=masked, headings=headings, captions=captions, images=images)
+    return dict(lines=lines, masked=masked, headings=headings, captions=captions, images=images, diagrams=fences)
 
 
 def check_source(md: Path, prof: dict, result: Result):
@@ -372,8 +408,6 @@ def check_source(md: Path, prof: dict, result: Result):
     reader = prof["raw"].get("pandoc", {}).get("from", DEFAULT_READER)
     source_checks.inspect_source(info, prof["cfg"], result, reader)
     requests = result.layout["image_requests_all"]
-    if any(source_checks.RELATIVE.intersection(r["attributes"]) for r in requests) or "input_text" in result.layout:
-        result.layout["pandoc_text"] = source_checks.rewrite_images("\n".join(lines), requests)
     source_checks.suggest_citations(md, result)
     if result.layout.get("suggest_profiles"):
         candidates = profiles.suggestions(md, result.layout["suggest_profiles"])
@@ -390,10 +424,12 @@ def check_source(md: Path, prof: dict, result: Result):
 
     # 图片路径
     for ln, p in info["images"]:
+        if ln in info["diagrams"] or (p.lower().endswith(".mmd") and p.startswith(("//", "\\\\"))):
+            continue
         target = (md.parent / p).resolve()
         if not target.is_file():
             result.issue("E101", f"图片缺失，请检查相对路径：{target}", line=ln, subtype="missing_image", suggested_fix="核对图片路径和文件名。")
-        elif target.stat().st_size < 1024:
+        elif target.suffix.lower() != ".mmd" and target.stat().st_size < 1024:
             result.issue("W101", f"图片较小（{target.stat().st_size} B），请检查清晰度：{p}", line=ln)
 
     # 表题与表格一一对应，且在表格上方
@@ -411,6 +447,11 @@ def check_source(md: Path, prof: dict, result: Result):
     words = len(re.findall(r"[\u4e00-\u9fff]", "".join(lines)))
     result.source = dict(path=str(md), characters=words, headings=len(info["headings"]),
                          tables=len(ts), images=len(info["images"]), captions=len(caps))
+    result.layout.setdefault("mermaid_theme", prof["mermaid_theme"])
+    diagrams.prepare(md, lines, result)
+    if ("input_text" in result.layout or result.layout.get("diagram_images") or
+            any(source_checks.RELATIVE.intersection(r["attributes"]) for r in requests)):
+        result.layout["pandoc_text"] = source_checks.rewrite_images("\n".join(lines), requests)
     ok = not any(d["severity"] == "error" for d in result.diagnostics)
     if not result.trace["publishing"]["pandoc_args"]:
         result.layout["checks_complete"] = True
@@ -526,6 +567,10 @@ def build_docx(md, out, prof, result, rebuild):
         for issue in result.layout.get("diagnostics", []):
             result.issue(**issue)
         for req in result.layout["image_requests"]:
+            if req.get("rendered_path"):
+                result.issue("E123", "未能在 DOCX 中定位 Mermaid 插图，请核对图片语法和围栏位置。",
+                             line=req["line"], subtype="mermaid_embedding")
+                return
             if {"height-delta", "height-scale"}.intersection(req["attributes"]):
                 result.issue("E101", "未能匹配相对高度的插图，请核对路径和图片语法。", line=req["line"])
                 return
@@ -725,9 +770,15 @@ def cmd_doctor(profile_path, as_json=False, explicit=False):
         mupdf = record("PyMuPDF", False, True, page_review.pymupdf.__file__, page_review.pymupdf.VersionBind)
     except (ImportError, OSError, RuntimeError, AttributeError) as exc:
         mupdf = record("PyMuPDF", False, False, f"预览需运行 python -m pip install -U pymupdf。{exc}")
+    try:
+        node, node_version = diagrams.runtime()
+        mermaid = record("Mermaid", False, True, f"Node.js {node_version}，{node}", "13.0.0")
+    except ValueError as exc:
+        mermaid = record("Mermaid", False, False, str(exc))
     word = office == "word"
     ok = all(x["ok"] for x in checks if x["required"])
-    ready = dict(docx=ok, pdf=ok and bool(office), review=ok and office and mupdf, word_page_cache=ok and word)
+    ready = dict(docx=ok, pdf=ok and bool(office), review=ok and office and mupdf, word_page_cache=ok and word,
+                 mermaid=ok and mermaid)
     code = 0 if ok else 1
     invocation = []
     repairs = []
@@ -748,12 +799,15 @@ def cmd_doctor(profile_path, as_json=False, explicit=False):
                               dict(code="E205", severity="error", category="environment", message=environment.failure(status))],
                               command="doctor", status="ok" if ok else "error", exit_code=code,
                               ready=ready, checks=checks, user_config=prof.get("user_config"),
+                              mermaid_theme=prof.get("mermaid_theme"), mermaid_themes=diagrams.THEMES,
                               review_settings=prof.get("review"), pagination=prof.get("cfg", {}).get("pagination"),
                               recommended_argv=invocation,
                               repair_argv=repairs), ensure_ascii=False))
     else:
         if prof.get("user_config"):
             print("用户配置 " + prof["user_config"])
+        if prof.get("mermaid_theme"):
+            print("Mermaid 主题 " + prof["mermaid_theme"])
         for item in checks:
             level = "必需" if item["required"] else "可选"
             status = "OK" if item["ok"] else "FAIL" if item["required"] else "未启用"
@@ -778,7 +832,7 @@ def page_numbers(value):
 
 def main():
     ap = argparse.ArgumentParser(prog="mdreport", description="Markdown → Word 报告导出")
-    ap.add_argument("--version", action="version", version="%(prog)s 2.11.0")
+    ap.add_argument("--version", action="version", version="%(prog)s 2.13.0")
     ap.add_argument("command", choices=["build", "optimize", "clean", "check", "pdf", "styles", "doctor", "profiles", "import-template"])
     ap.add_argument("target", nargs="?", help="build/check 传 md；pdf 传 docx；styles 可传模板")
     ap.add_argument("-o", "--output", help="输出 docx 路径")

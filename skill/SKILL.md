@@ -38,6 +38,10 @@ python "./scripts/mdreport.py" check "报告.docx" --agent
 
 自动化用 `--json` 替换 `--agent`，查看 `summary` 和 `review.recommended_images_to_view`。DOCX 仅查书签和引用。
 
+原稿中的 [Mermaid 图](references/syntax.md#mermaid-图)会自动转为内嵌 PNG。直接使用 `mermaid` 围栏或引用本地 `.mmd`，保留可编辑源码。渲染这些图需要 Node.js 20+ 和 PyMuPDF。E123 时按行号排查，勿将源码当成成图交付。
+
+两个内置模板的 Mermaid 主题均为 `default`。按[主题设置](references/templates.md#mermaid-主题)读取个人偏好与项目配置，保留单图指定的主题。仅本项目换色时可在 `mdreport.yaml` 写 `mermaid: {theme: technical}`，不要改动其他项目的偏好。
+
 ## 最小示例
 
 首个 `#` 是题目。`##` 至 `####` 对应 Word 标题一至三级，不手写章号。表题独立成段放在表格上方。下例可直接构建，详见[输入约定](references/syntax.md)。

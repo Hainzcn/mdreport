@@ -10,6 +10,7 @@
 | 上、下、左、右边距（cm） | 2.4、2.4、2.6、2.4 | 均为 2.54 |
 | 代码 | 9 磅、高亮 | 10 磅、无高亮 |
 | 表格 | 三线表、按文本和公式分配版心宽度 | 同 default |
+| Mermaid 主题 | `default` | `default` |
 
 两个模板都默认自动分页。交付前核对题目、目录、摘要和文献所在页。
 
@@ -36,6 +37,32 @@ toc_depth: 3
 - `toc_depth` 接受 1～6，单独设置即启用目录，`toc: false` 可关闭。构建时 `--toc` 或 `--toc-depth 2` 可开启目录，`--no-toc` 可关闭。源稿检查不生成目录。
 - 跳过本次项目设置用 `--no-project-config`。配置无效时按 E201 修正。自动选用的模板须有现成的参考文档，不会自动执行额外的 Pandoc 参数或自定义读取器。确需这些功能时，检查模板及继承链后显式传入 `--profile`。
 
+## Mermaid 主题
+
+两个内置模板的初始主题都是 Mermaid 的 `default`。在用户主目录的 `.mdreport/config.yaml` 可按模板分别设置。可复制[用户配置示例](../assets/examples/config.yaml)，已有 `review` 时合并同级的 `mermaid` 段。
+
+~~~yaml
+mermaid:
+  theme: default
+  profiles:
+    default: technical
+    academic: neutral
+~~~
+
+`profiles` 左侧是模板名，右侧是主题名。上例让普通报告使用低饱和蓝，学术报告使用灰度。只保留 `mermaid: {theme: forest}` 可统一使用绿色。自定义模板按 YAML 文件主名匹配，导入的模板按所在目录名匹配。
+
+| 主题 | 用途 |
+|---|---|
+| `default`、`classic`、`forest`、`neutral`、`base` | 靛蓝、经典淡紫、绿色、灰度、基础调色板 |
+| `neo`、`redux`、`redux-color` | 现代边框、单色、多色分类。不同图表类型用色有区别，`neo` 系列导出 PNG 时使用纯色边框 |
+| `dark`、`classic-dark`、`neo-dark`、`redux-dark`、`redux-dark-color` | 深色背景 |
+| `auto` | 静态 PNG 使用浅色，导出后不会随界面切换 |
+| `academic`、`technical`、`colorful`、`presentation` | mdreport 预设，依次为灰度、工程蓝、多色、黄底深色字。主题名 `academic` 等同于 `neutral`，与同名模板分开选择 |
+
+只改一个项目时，在 `mdreport.yaml` 中写 `mermaid: {theme: colorful}`。维护自定义模板时也可在模板 YAML 中用同一写法。优先级从高到低为单图指定的官方主题、项目设置、当前自定义模板显式设置、用户对该模板的偏好、父模板的生效设置。内置模板独立读取各自的用户偏好，再回退到用户统一主题和内置默认值。
+
+用 `doctor --profile academic --json` 查看模板的 `mermaid_theme` 和可选的 `mermaid_themes`。核对项目及单张图时运行 `check 报告.md --json`，查看 `mermaid.theme` 和各项 `mermaid.diagrams[].theme`。配置中拼错主题名会报告 E201。
+
 ## 自动分页
 
 项目 YAML 的 `pagination` 控制报告结构。`default` 和 `academic` 默认开启 `enabled` 和 `toc_own_page`，让 `--toc` 生成的目录独立排版。普通章节自然续排。以下示例继承学术模板，并额外让题目与紧随的信息行单独放在首页，每章另起一页。
@@ -51,7 +78,7 @@ pagination:
 
 ## 个人复核偏好
 
-用户可在主目录 `.mdreport/config.yaml` 只写 `review`。`MDREPORT_CONFIG` 指定其他用户文件，值为 `off` 时忽略用户文件。用户未要求修改个人偏好时，只为当前项目使用 `--profile`。项目 YAML 逐字段覆盖用户偏好，可用 `doctor --profile 项目.yaml --json` 核对 `user_config` 和 `review_settings`。以下示例将非末页留白阈值调到 45%，其余阈值保持默认。放到用户文件时去掉 `extends`。
+用户主目录的 `.mdreport/config.yaml` 支持 `review` 和 `mermaid`，可只写其中一项。`MDREPORT_CONFIG` 指定其他用户文件，值为 `off` 时忽略用户文件。用户未要求修改个人偏好时，只为当前项目使用 `--profile`。项目 YAML 逐字段覆盖用户偏好，可用 `doctor --profile 项目.yaml --json` 核对 `user_config` 和 `review_settings`。以下示例将非末页留白阈值调到 45%，其余阈值保持默认。放到用户文件时去掉 `extends`。
 
 ~~~yaml
 extends: default

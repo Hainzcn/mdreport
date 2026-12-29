@@ -49,13 +49,15 @@ class Preferences(unittest.TestCase):
             self.assertEqual(mdreport.configured_profile(mdreport.DEFAULT_PROFILE)["review"], review_config.DEFAULTS)
 
     def test_doctor_resolves_effective_values(self):
-        self.user.write_text("review: {overflow: {object_pt: 6}}", encoding="utf8")
+        self.user.write_text("review: {overflow: {object_pt: 6}}\nmermaid: {profiles: {default: forest}}", encoding="utf8")
         with redirect_stdout(io.StringIO()) as stream:
             status = mdreport.cmd_doctor(mdreport.DEFAULT_PROFILE, as_json=True)
         data = json.loads(stream.getvalue())
         self.assertEqual(status, 0)
         self.assertEqual(data["user_config"], str(self.user.resolve()))
         self.assertEqual(data["review_settings"]["overflow"], {"object_pt": 6, "text_pt": 4})
+        self.assertEqual(data["mermaid_theme"], "forest")
+        self.assertIn("colorful", data["mermaid_themes"])
 
     def test_implicit_user_file_only(self):
         with patch.object(Path, "home", return_value=self.root), patch.dict(os.environ, MDREPORT_CONFIG=""):

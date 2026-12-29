@@ -21,6 +21,36 @@ Markdown → 源文件检查 → Pandoc → 样式后处理 → 结构校验 →
   预览或 PDF → Windows 优先 Word，其他平台用 LibreOffice → 导出一次 PDF → 页面检查、PNG 总览和可选交付 PDF
 ```
 
+## Mermaid 自动渲染
+
+内置 `default` 和 `academic` 两个模板均使用 Mermaid 的 `default` 主题。用户配置、模板和项目支持 14 个官方主题选项，以及灰度 `academic`、工程蓝 `technical`、多色 `colorful` 和高对比 `presentation` 四种报告预设。可查看[主题效果对照图](docs/verification/v2.13/mermaid-themes.png)和[主题列表及优先级](skill/references/templates.md#mermaid-主题)。
+
+可将[示例配置](skill/assets/examples/config.yaml)复制到用户主目录的 `.mdreport/config.yaml`。例如下列个人设置只改变学术模板的主题。
+
+~~~yaml
+mermaid:
+  profiles:
+    academic: neutral
+~~~
+
+仅为一个项目换色可在 `mdreport.yaml` 中写 `mermaid: {theme: technical}`。单图的 `config.theme` 仍可覆盖报告主题。用 `doctor --profile academic --json` 核对模板的 `mermaid_theme`，用 `check 报告.md --json` 查看每张图实际使用的主题。
+
+`check` 验证图表，`build` 离线渲染并把 PNG 嵌入 DOCX。同一份源码在一次构建中只渲染一次。Markdown 和外置 `.mmd` 保持原样，源稿目录不会多出 PNG 文件。
+
+~~~markdown
+```mermaid
+flowchart LR
+    A[信号输入] --> B[放大] --> C[输出]
+    C -. 电平反馈 .-> B
+```
+~~~
+
+也可使用 `![图 1　信号通路](AGC-feedback.mmd){#fig-1 width=15cm}`。代码块加题注、图宽和交叉引用的写法见[输入约定](skill/references/syntax.md#mermaid-图)。轻量版内置 Mermaid.js 13.0.0 的流程图、时序图、类图、状态图、实体关系图、甘特图、饼图和思维导图插件。
+
+运行 `doctor` 核对可选依赖。用户无需安装 npm 包、浏览器或 Mermaid CLI。缺少依赖、图表类型不支持或语法有误时，E123 会指出位置，已有成品保持不变。若只需展示代码，请用 `text` 围栏。构建时图内典型字号估计小于 6 磅会报告 W323，建议对照预览核实。
+
+开发者更新渲染器时，在 [tools/mermaid](tools/mermaid) 下依次执行 `npm ci --ignore-scripts` 和 `npm run build`，同步提交生成的 `src/vendor/mermaid.mjs` 和[第三方许可](skill/licenses/Mermaid.txt)。常规打包直接复用预构建文件。
+
 ## 相对图高和可撤回的留白优化
 
 用 `![图 1 实验结果](a.png){#fig-a width=12cm height-delta=-1cm}` 相对基准高度等比缩小。也可写 `height-delta=+5mm` 或 `height-scale=90%`，二选一。增减量支持 cm、mm、pt、in。默认 `fit=contain`，显式 `fit=stretch` 固定宽度，会改变纵横比。每次从未调整的受限尺寸计算。详见日志 `trace.figure_sizes`。
@@ -50,7 +80,8 @@ review:
 | Python | ≥ 3.8（验证于 3.10.11） | 运行脚本 | 无需安装本工具，源码目录直接执行 |
 | PyYAML | 6.0.3（已验证） | 读取配置 | `pip install pyyaml` |
 | LibreOffice | 26.8（已验证） | Word 不可用时必需 | 自动探测常见安装路径，或 `PATH` 中的 `soffice` |
-| PyMuPDF | 1.28.2（已验证） | 读取页数、生成预览和页面提示 | `python -m pip install pymupdf`，导出 PDF 本身无需它 |
+| PyMuPDF | 1.28.2（已验证） | 读取页数、生成预览、页面提示和 Mermaid 插图 | `python -m pip install pymupdf`，导出 PDF 本身无需它 |
+| Node.js | ≥ 20（验证于 24.13.0） | 仅 Mermaid 图表需要 | 运行 `node --version`，确保位于 `PATH` |
 | Microsoft Word 和 pywin32 | Windows 首选 | 更新目录、页码并原生导出 PDF | 安装 Word，在同一 Python 执行 `python -m pip install pywin32` |
 
 不需要页码缓存时可用 `--page-cache off` 跳过页码计算。[语义分页](#语义分页)规则仍会写入 DOCX。导出 DOCX 或 PDF 均须有可用的 Word 或 LibreOffice。Windows 首选 Word。两者都不可用时 E205 在转换前停止，已有成品保持不变。Microsoft Print to PDF 无法代替排版引擎。
@@ -393,7 +424,7 @@ python src/mdreport.py doctor --profile report.yaml --json
 python src/mdreport.py build report.md --profile report.yaml --review --agent
 ~~~
 
-要让个人偏好用于所有报告，可把上例的 `review` 部分保存到用户主目录的 `.mdreport/config.yaml`（Windows 为 `$HOME\.mdreport\config.yaml`），去掉 `extends`。文件可选，程序不会替你创建。环境变量 `MDREPORT_CONFIG` 可指定其他用户配置路径，设为 `off` 可跳过用户配置。用户文件仅接受 `review`，与原稿目录的 `mdreport.yaml` 分开处理。
+要让个人偏好用于所有报告，可把上例的 `review` 部分保存到用户主目录的 `.mdreport/config.yaml`（Windows 为 `$HOME\.mdreport\config.yaml`），去掉 `extends`。文件可选，程序不会替你创建。环境变量 `MDREPORT_CONFIG` 可指定其他用户配置路径，设为 `off` 可跳过用户配置。用户文件接受 `review` 和 `mermaid`，与原稿目录的 `mdreport.yaml` 分开处理。
 
 同一字段依次采用内置默认值、用户偏好、显式 `--profile` 的父配置和子配置、命令行覆盖值（如 `--review-quality`）。`review` 下的各组按字段合并。`doctor --json` 的 `user_config` 和 `review_settings` 显示实际来源与合并结果，构建日志在 `trace` 中记录本次生效值。配置错误请核对 E201 和具体字段名。
 
@@ -418,7 +449,7 @@ review:
   severity: {W320: info, W301: "off"}
 ~~~
 
-`equations` 控制 W314 的公式中心偏差、编号右缘偏差和最小同排间距。`overflow` 控制 W307 的文字与其他对象越界容差，纸面裁切 W309 仍单独判断。磅数必须是非负有限数。`severity` 可逐项设为 `warning`、`info`、`"off"` 或 `default`，分别表示强制告警、仅提示、关闭、恢复内置判断。仅支持版式告警 W301、W303、W305～W312、W314、W315、W317～W322。W322 降为提示时仍保留高清证据。源文件错误和渲染失败仍会报告。
+`equations` 控制 W314 的公式中心偏差、编号右缘偏差和最小同排间距。`overflow` 控制 W307 的文字与其他对象越界容差，纸面裁切 W309 仍单独判断。磅数必须是非负有限数。`severity` 可逐项设为 `warning`、`info`、`"off"` 或 `default`，分别表示强制告警、仅提示、关闭、恢复内置判断。仅支持版式告警 W301、W303、W305～W312、W314、W315、W317～W323。W322 降为提示时仍保留高清证据。源文件错误和渲染失败仍会报告。
 
 ### 模板与排版
 
@@ -571,7 +602,7 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.11.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.13.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
 
 ## 许可证
 

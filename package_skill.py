@@ -17,10 +17,10 @@ def package():
     for name in ("a b.png", "big.png", "check.md", "gap.md"):
         files[Path("assets/examples") / name] = ROOT / "docs/verification/v2.11" / name
     source = ROOT / "skill"
-    for item in [source / "SKILL.md", source / "agents/openai.yaml",
-                 source / "licenses/Humanizer-zh.txt", *source.glob("references/*.md")]:
+    for item in [source / "SKILL.md", source / "agents/openai.yaml", source / "assets/examples/config.yaml",
+                 source / "licenses/Humanizer-zh.txt", source / "licenses/Mermaid.txt", *source.glob("references/*.md")]:
         files[item.relative_to(source)] = item
-    for script in ("mdreport.py", "docxpost.py", "build_reference.py", "reporting.py", "history.py",
+    for script in ("mdreport.py", "docxpost.py", "diagrams.py", "vendor/mermaid.mjs", "build_reference.py", "reporting.py", "history.py",
                    "transactions.py", "optimization.py", "table_review.py", "environment.py", "rendering.py",
                    "page_review.py", "page_breaks.py", "review_config.py", "pagination.py", "profiles.py",
                    "publishing.py", "references.lua", "heading_numbers.py",

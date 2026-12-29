@@ -156,7 +156,9 @@ def inputs(result, md, prof):
     args = result.layout.get("citation_args", [])
     paths += [args[i+1] for i, flag in enumerate(args) if flag in ("--bibliography","--csl")]
     paths += [md.parent / item["path"] for item in result.layout["image_requests_all"]
-              if not item["path"].lower().startswith(("http:", "https:", "data:"))]
+              if "fence" not in item and not item["path"].lower().startswith(("http:", "https:", "data:"))]
+    if result.layout.get("diagram_images"):
+        paths.append(Path(__file__).resolve().parent / "vendor/mermaid.mjs")
     trace["dependencies"] = {str(Path(p).resolve()): fingerprint(Path(p)) for p in paths if p}
     trace["source_digest"] = fingerprint(md)
 

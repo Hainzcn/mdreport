@@ -2,6 +2,9 @@
 reference:
   file: templates/reference.docx
 
+mermaid:
+  theme: default
+
 pandoc:
   from: markdown+pipe_tables+tex_math_dollars+implicit_figures+footnotes+task_lists
   wrap: none

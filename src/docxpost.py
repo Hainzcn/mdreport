@@ -675,7 +675,7 @@ def size_figure(p, layout, cfg, room, section, in_table=False):
     path = re.search(r'<pic:cNvPr\b[^>]*\bdescr="([^"]+)"', p)
     source = unquote(html.unescape(path[1])) if path else None
     requests = layout.get("image_requests", [])
-    item = next((req for req in requests if req["path"] == source), None)
+    item = next((req for req in requests if req.get("rendered_path", req["path"]) == source), None)
     if item:
         requests.remove(item)
     requested = item.get("width_cm") if item else None
@@ -723,6 +723,13 @@ def size_figure(p, layout, cfg, room, section, in_table=False):
                         and not stretch and "height" not in attrs and "<wp:inline" in p
                         and not re.match(r"(?:https?://|data:)", source or "", re.I)))
         figures.append(info)
+        if request.get("label_ratio"):
+            points = round(request["label_ratio"] * h / CM * 72 / 2.54, 1)
+            info["estimated_label_pt"] = points
+            if points < 6:
+                layout.setdefault("diagnostics", []).append(dict(
+                    code="W323", priority="P2", line=request["line"], estimated_label_pt=points,
+                    message=f"{name} 的 Mermaid 图中文字估计仅 {points:g} 磅。请核对可读性，考虑加宽、换向或拆图。"))
         if factor < .99999 or (requested and requested - w0/CM > .001):
             reason = ("本页可用高度（含图题预留）" if (h >= room * EMU_PER_TWIP - 1 or h0 >= room * EMU_PER_TWIP - 1)
                       else "当前节版心宽度" if body < round(limit * CM) else "figure." + key)

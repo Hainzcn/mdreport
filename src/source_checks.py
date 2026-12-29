@@ -17,10 +17,11 @@ BLOCK = re.compile(
     r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$|(?P<comment><!--)|"
     r"(?P<escape>\\[\\`<])|(?P<ticks>`+)", re.M)
 MERMAID = re.compile(r'\b(?:mermaid|flowchart|graph\s+(?:TD|LR|TB|BT|RL))\b', re.I)
+DIAGRAM_INFO = re.compile(r"^\s*\{?\s*(?:#[\w:.-]+\s+)?\.?mermaid(?=[\s}]|$)", re.I)
 UNITS = {"cm": 1, "mm": .1, "in": 2.54, "pt": 2.54 / 72, "px": 2.54 / 96}
 
 
-def mask_blocks(lines, result):
+def mask_blocks(lines, result, diagrams=None):
     """Share the original offsets across metadata, table and prose checks."""
     if not lines:
         return []
@@ -38,12 +39,12 @@ def mask_blocks(lines, result):
         i += text.count("\n", pos, start)
         if match["fence"]:
             fence = match["fence"]
-            if re.match(r'[\s{.]*mermaid\b', match["info"], re.I):
-                result.issue("W114", "Mermaid 将作为代码显示。请把源码保存为 .mmd，渲染成 PNG 后作为带图题的图片插入。", line=i)
             closing = re.compile(r"^ {0,3}" + fence[0] + "{" + str(len(fence)) + r",}[ \t]*$", re.M)
             close = closing.search(text, end)
             if not close:
                 result.issue("E101", "代码围栏未闭合，请补齐结束围栏。", line=i, subtype="unclosed_fence")
+            elif diagrams is not None and DIAGRAM_INFO.match(match["info"]):
+                diagrams[i] = i + text.count("\n", start, close.start())
             end = close.end() if close else len(text)
         elif match["comment"]:
             close = text.find("-->", end)
@@ -110,6 +111,28 @@ ATTR = re.compile(r"""(?<!\S)([\w:-]+)\s*=\s*("[^"]*"|'[^']*'|[^\s]*)""")
 RELATIVE = {"height-delta", "height-scale", "fit"}
 
 
+def diagram_image(opening, line):
+    """Expose a fence to the normal caption, anchor and dimension checks."""
+    info = BLOCK.match(opening)["info"].strip()
+    if info.startswith("{") and info.endswith("}"):
+        info = info[1:-1].strip()
+    attrs = re.sub(r"(?<!\S)\.?mermaid\b", "", info, count=1, flags=re.I).strip()
+    if attrs.startswith("{") and attrs.endswith("}"):
+        attrs = attrs[1:-1].strip()
+    captions = [m for m in ATTR.finditer(attrs) if m[1] == "caption"]
+    if len(captions) > 1 or any(not re.fullmatch(r"[#.][\w:.-]+", token)
+                                for token in ATTR.sub("", attrs).split()):
+        raise ValueError("请核对 Mermaid 围栏的属性和引号")
+    caption = ""
+    if captions:
+        m = captions[0]
+        caption = m[2].strip("\"'")
+        if "]" in caption:
+            raise ValueError("Mermaid 图题不能包含右方括号")
+        attrs = (attrs[:m.start()] + attrs[m.end():]).strip()
+    return f"![{caption}](mermaid-{line}.mmd)" + ("{" + attrs + "}" if attrs else "")
+
+
 def image_request(image, line, path, index, standalone):
     raw = image[3] or ""
     values = {}
@@ -148,6 +171,14 @@ def image_request(image, line, path, index, standalone):
     return item
 
 
+def _relative_height(attrs, delta):
+    value = "height-delta=" + format(delta, "+.5f") + "cm"
+    for m in ATTR.finditer(attrs):
+        if m[1].lower() in ("height-delta", "height-scale"):
+            return attrs[:m.start()] + value + attrs[m.end():]
+    return attrs + (" " if attrs else "") + value
+
+
 def rewrite_images(text, requests, changes=None):
     """Strip extensions for Pandoc or patch just the chosen occurrences in the original bytes."""
     lines = text.splitlines(keepends=True)
@@ -158,24 +189,32 @@ def rewrite_images(text, requests, changes=None):
     for req in reversed(requests):
         if changes is not None and req["id"] not in changes:
             continue
-        i, start, raw = req["line"] - 1, req["offset"], req["original"]
-        if changes is None and not RELATIVE.intersection(req["attributes"]):
+        if changes is None and "fence" in req and not req.get("rendered_path"):
+            continue
+        i, start, raw = req["line"] - 1, req["offset"], req.get("fence", req["original"])
+        if changes is None and not req.get("rendered_path") and not RELATIVE.intersection(req["attributes"]):
             continue
         if not lines[i].startswith(raw, start):
             raise ValueError(f"第 {i+1} 行图片已变化")
-        img = IMAGE.fullmatch(raw)
+        if "fence" in req and changes is not None:
+            # Only edit the opening line, retaining the diagram, caption and line endings.
+            opening = raw.rstrip()
+            end = len(opening) - int(opening.endswith("}"))
+            lines[i] = _relative_height(raw[:end], changes[req["id"]]) + lines[i][end:]
+            continue
+        img = IMAGE.fullmatch(req["original"])
         attrs = img[3] or ""
+        prefix = img[0][:img.start(3)-1] if img[3] is not None else img[0]
         if changes is None:
             attrs = ATTR.sub(lambda m: "" if m[1].lower() in RELATIVE else m[0], attrs).strip()
+            if req.get("rendered_path"):
+                prefix = f'![{img[1]}]({req["rendered_path"]})'
         else:
-            value = "height-delta=" + format(changes[req["id"]], "+.5f") + "cm"
-            matches = [m for m in ATTR.finditer(attrs) if m[1].lower() in ("height-delta", "height-scale")]
-            if matches:
-                m = matches[0]
-                attrs = attrs[:m.start()] + value + attrs[m.end():]
-            else:
-                attrs += (" " if attrs else "") + value
-        token = (raw[:img.start(3)-1] if img[3] is not None else raw) + ("{" + attrs + "}" if attrs else "")
+            attrs = _relative_height(attrs, changes[req["id"]])
+        token = prefix + ("{" + attrs + "}" if attrs else "")
+        if "fence" in req:
+            lines[i:req["end_line"]] = ["\n" + token + "\n\n"]
+            continue
         lines[i] = lines[i][:start] + token + lines[i][start+len(raw):]
     return "".join(lines)
 
@@ -204,6 +243,8 @@ def inspect_source(info, cfg, result, reader):
             path = re.sub(r"""\s+(?:"[^"]*"|'[^']*')$""", "", image[2].strip()).strip("<>")
             try:
                 item = image_request(image, i, path, len(opt["image_requests"])+1, masked.strip() == image[0])
+                if i in info.get("diagrams", {}):
+                    item.update(fence=info["lines"][i-1], end_line=info["diagrams"][i])
                 opt["image_requests"].append(item)
             except ValueError as exc:
                 result.issue("E101", str(exc), line=i, subtype="image_dimensions")
