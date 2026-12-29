@@ -49,7 +49,7 @@ python "./scripts/mdreport.py" check "报告.docx" --agent
 | E204 | 用 profiles 核对项目目录和名称。用 styles 样板.docx --json 核对段落或表格样式名。已存在的模板可直接复用。 |
 | E300 / E301 | 检查文件权限和模板完整性。用默认模板复测，若对象数变化请保留源文件定位。 |
 | W301 / W303 | 分别表示末页版心底部留白超过阈值（默认 75%）、正文区域疑似空白。参考文献自然续排降为提示，分隔页、短附录可以保留。 |
-| W320 | 下页首图可定位时，默认超过 30% 就报告。用 `deficit_pt` 看缺口，按 `schemes` 试排。普通非末页超过 55% 时报告，超过 75% 优先查看。对照 `page` 和 `related_page`，核对 `bottom_blank_ratio`、`threshold`、`next_object_type` 和下页开头。结合 `trace.page_breaks` 核对分页意图，确认是模板分页、主动换页或分节时保留原稿。按需调整[复核偏好](templates.md#个人复核偏好)。 |
+| W320 | 下页首图可定位时，默认超过 25% 就报告。用 `deficit_pt` 看缺口，按 `schemes` 试排。目标页没有插图时也可用 B 联调前页和下页图片。核对 `optimization.interval` 以及分节页的留白变化。普通非末页超过 55% 时报告，超过 75% 优先查看。对照 `page` 和 `related_page`，核对 `bottom_blank_ratio`、`threshold`、`next_object_type` 和下页开头。结合 `trace.page_breaks` 核对分页意图，确认是模板分页、主动换页或分节时保留原稿。按需调整[复核偏好](templates.md#个人复核偏好)。 |
 | W302 | 从 `summary.output_docx` 和 `summary.output_pdf` 取本次成品。`--review-against latest`、`optimize`、`clean` 均沿用请求的 `-o`。 |
 | W304 | 检查输出目录下 .mdreport 的写入权限和可用空间，或用 -o 改到可写目录。 |
 | W305 | 图题可能落在图片的下一页。查看 page 对应的图题页和 related_page 对应的插图页。检查是否插入了显式分页、图题是否独立，必要时减小图片宽度。 |

@@ -209,6 +209,22 @@ class Space(unittest.TestCase):
             self.layout["review_settings"] = review_config.resolve({"whitespace": {"check_first_page": False}})
             self.assertFalse(pagination.inspect_pages(doc, self.layout))
 
+    def test_quarter_page_threshold_and_section(self):
+        settings = review_config.resolve()
+        rows = [dict(body_pt=[0,0,500,700], skip=None, landscape=False, heading="",
+                     first=first, bottom_blank_ratio=.25) for first in ("unknown","figure")]
+        fig = dict(page=2, bbox_pt=[0,0,300,300], block_bottom_pt=315,
+                   actual_height_cm=10, base_height_cm=10, adjustable=True)
+        def check():
+            return list(pagination._spacing_issues(rows,{"figure_sizes":[fig]},settings["whitespace"]))
+        self.assertFalse(check())
+        for value in (.254,.2937):
+            rows[0]["bottom_blank_ratio"] = value
+            hit, = check()
+            self.assertEqual((hit["code"],hit["page"],hit["threshold"]), ("W320",1,.25))
+        rows[1]["landscape"] = True
+        self.assertFalse(check())
+
     def test_figure_gap_and_compatibility(self):
         from src import optimization
         with pymupdf.open() as doc:
@@ -223,7 +239,7 @@ class Space(unittest.TestCase):
                        base_height_cm=185/optimization.PT,max_height_cm=12)
             self.layout.update(figure_sizes=[fig], review_settings=review_config.resolve())
             issue, = pagination.inspect_pages(doc,self.layout)
-            self.assertEqual((issue["threshold"],issue["deficit_pt"]),(.30,10))
+            self.assertEqual((issue["threshold"],issue["deficit_pt"]),(.25,10))
             optimization.propose(issue,self.layout)
             self.assertEqual(issue["recommended_order"],["A"])
             self.assertAlmostEqual(issue["suggested_scale_ratio"],1-18/185,places=4)

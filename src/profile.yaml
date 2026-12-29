@@ -75,7 +75,7 @@ review:
   # whitespace:
   #   enabled: true
   #   bottom_blank_ratio: 0.55
-  #   figure_bottom_blank_ratio: 0.30
+  #   figure_bottom_blank_ratio: 0.25
   #   severe_blank_ratio: 0.75
   #   last_page_blank_ratio: 0.75
   #   check_first_page: true
@@ -83,6 +83,7 @@ review:
   #   ignore_cover: true
   #   ignore_toc: true
   #   downgrade_explicit_breaks: true
+  # optimization: {max_change_ratio: 0.25, max_trials: 5, safety_pt: 8}
   # equations: {center_offset_pt: 5, right_offset_pt: 3, min_gap_pt: 5}
   # overflow: {text_pt: 4, libreoffice_text_pt: 6, object_pt: 2}
   # table: {relax_two_line_prose: true, warning_lines: 2, severe_lines: 3, severe_wrapped_cells: 3}

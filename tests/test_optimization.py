@@ -325,6 +325,76 @@ class Safety(Workspace):
                 self.assertAlmostEqual(changes[0]["delta_cm"],-.3)
         self.assertFalse(optimization.allocate(figs,5,"B",.15)[0])
 
+    def test_joint_across_prose_and_protected_boundary(self):
+        rows = [dict(protected=None, body_pt=[0,0,500,700], bottom_blank_ratio=x,
+                     first="unknown", lines=[]) for x in (.02,.01,.2937,.02,.29)]
+        rows[3]["first"] = "figure"
+        figs = [dict(id=i, figure=str(i), page=p, line=i, section=1, adjustable=True,
+                     base_height_cm=h, actual_height_cm=h, max_height_cm=h,
+                     bbox_pt=[0,0,300,300], block_bottom_pt=315)
+                for i,(p,h) in enumerate([(1,8.72),(2,8.72),(4,10.71)],1)]
+        figs[1]["actual_height_cm"] -= .52
+        trace = dict(flow=rows, figure_sizes=figs, review_settings=review_config.resolve())
+        issue = dict(page=3, code="W320", bottom_blank_ratio=.2937, threshold=.25)
+        optimization.propose(issue, trace)
+        plan, = issue["schemes"]
+        self.assertEqual(plan["scheme"], "B")
+        self.assertEqual([c["page"] for c in plan["changes"]], [1,2,4])
+        self.assertAlmostEqual(plan["changes"][1]["capacity_cm"], 8.72*.25-.52)
+        rows[1]["protected"] = "section"
+        optimization.propose(issue, trace)
+        self.assertFalse(issue["schemes"])
+        rows[1]["protected"] = None
+        figs[0]["section"] = figs[1]["section"] = 0
+        optimization.propose(issue, trace)
+        self.assertFalse(issue["schemes"])
+        for fig in figs:
+            fig["section"] = 1
+        trace["review_settings"] = review_config.resolve({"optimization":{"max_change_ratio":.15}})
+        optimization.propose(issue, trace)
+        self.assertFalse(issue["schemes"])
+
+    def test_extend_joint_rebases_after_moving_the_first_figure(self):
+        rows = [dict(protected=None, body_pt=[0,0,500,700], bottom_blank_ratio=x,
+                     first="unknown", lines=[]) for x in (.05,.04,.29,.02)]
+        rows[-1]["first"] = "figure"
+        figs = [dict(id=i, figure=str(i), page=p, line=i, section=1, adjustable=True,
+                     base_height_cm=h, actual_height_cm=h, max_height_cm=h,
+                     bbox_pt=[0,0,300,300], block_bottom_pt=315)
+                for i,(p,h) in enumerate([(1,9),(3,9),(4,11)],1)]
+        changes, _ = optimization.allocate(figs[:2],2.4,"B",.25)
+        original = dict(trace=dict(figure_sizes=figs, review_settings=review_config.DEFAULTS))
+        moved = [dict(fig,actual_height_cm=7.8) for fig in figs[:2]] + [figs[-1]]
+        moved[1]["page"] = 2
+        trial = dict(trace=dict(flow=rows, figure_sizes=moved, review_settings=review_config.DEFAULTS),
+                     diagnostics=[dict(page=3, code="W320", bottom_blank_ratio=.29, threshold=.25,
+                                       next_object_type="figure")])
+        issue = dict(page=2,threshold=.25)
+        extra = optimization.extend_joint(original,trial,issue,changes)
+        self.assertEqual([c["id"] for c in extra],[1,2,3])
+        self.assertEqual([c["old_height_cm"] for c in extra],[9,9,11])
+        self.assertAlmostEqual(-sum(c["delta_cm"] for c in extra),2.4+(315+8-203)/optimization.PT)
+        self.assertFalse(optimization.extend_joint(original,trial,issue,extra))
+        rows[2]["protected"] = "section"
+        self.assertFalse(optimization.extend_joint(original,trial,issue,changes))
+
+    def test_interval_tracks_transfers_and_section_tail(self):
+        def report(ratios):
+            rows = [dict(bottom_blank_ratio=x, protected=None) for x in ratios]
+            rows[-2]["protected"] = "section"
+            return dict(trace=dict(flow=rows, review_settings=review_config.DEFAULTS))
+        base = report([.01,.36,.02,.02,.19,.18])
+        new = report([.01,.01,.26,.02,.29,.18])
+        stats = transactions.interval_stats(base,new,{"page":2},[{"page":1}])
+        self.assertEqual(stats["new_large_gaps"], [3])
+        self.assertEqual(stats["before"], {"peak":.36,"total":.41})
+        self.assertEqual(stats["after"], {"peak":.26,"total":.30})
+        clean = report([.01,.02,.01,.01,.754,.18])
+        stats = transactions.interval_stats(base,clean,{"page":2},[{"page":1}])
+        self.assertEqual(stats["after"]["peak"], .02)
+        self.assertFalse(stats["new_large_gaps"])
+        self.assertEqual(stats["boundaries"][0]["after"], .754)
+
     def test_protection_and_last_page(self):
         rows = [dict(protected=None,body_pt=[0,0,500,700],bottom_blank_ratio=free) for free in (.16,.8)]
         fig = dict(id="anchor",figure="图 3",page=2,line=5,adjustable=True,
@@ -480,15 +550,24 @@ class EndToEnd(Workspace):
         self.assertEqual(before, self.snapshot())
 
     def test_default_figure_threshold_schemes(self):
-        # The first two pictures can grow enough to fill the gap to 30%.
+        # The first two pictures can grow enough to fill the gap to 25%.
         self.md.write_bytes(self.md.read_bytes().replace(b"3.1cm",b"5cm").replace(b"9.55cm",b"5.92cm"))
         data = self.command("build","--review")
         issue = next(d for d in data["diagnostics"] if d["code"]=="W320")
-        self.assertEqual(issue["threshold"],.3)
+        self.assertEqual(issue["threshold"],.25)
         self.assertEqual({s["scheme"] for s in issue["schemes"]}, set("ABC"))
         before = self.snapshot()
         for letter in "ABC":
-            self.command("optimize","--base-run",issue["base_run"],"--issue",issue["issue_id"],"--apply",letter)
+            result = self.command("optimize","--base-run",issue["base_run"],"--issue",issue["issue_id"],"--apply",letter)
+            if letter == "B":
+                attempts = result["attempts"]
+                self.assertGreater(len(attempts),1)
+                self.assertLessEqual(len(attempts),5)
+                selected = attempts[result["optimization"]["selected_attempt"]-1]
+                self.assertEqual(selected["reasons"],[])
+                def cost(a):
+                    return sum(abs(c["delta_cm"]) for c in a["changes"])
+                self.assertEqual(cost(selected),min(cost(a) for a in attempts if not a["reasons"]))
         self.command("optimize","--undo")
         self.assertEqual(before,self.snapshot())
 
@@ -517,7 +596,7 @@ class EndToEnd(Workspace):
         self.assertEqual(active,self.snapshot())
         self.stuck = False
         apply("B")
-        self.assertEqual(self.md.read_bytes().count(b"height-delta"),2)
+        self.assertEqual(self.md.read_bytes().count(b"height-delta"),3)
         self.assertTrue(apply("B")["optimization"]["reused"])
         apply("C")
         self.assertNotIn(b"height-delta=-",self.md.read_bytes())

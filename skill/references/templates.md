@@ -89,14 +89,17 @@ extends: default
 review:
   whitespace:
     bottom_blank_ratio: 0.45
-    figure_bottom_blank_ratio: 0.30
+    figure_bottom_blank_ratio: 0.25
     severe_blank_ratio: 0.75
     last_page_blank_ratio: 0.75
+  optimization: {max_change_ratio: 0.25, max_trials: 5, safety_pt: 8}
   equations: {center_offset_pt: 5, right_offset_pt: 3, min_gap_pt: 5}
   overflow: {text_pt: 4, libreoffice_text_pt: 6, object_pt: 2}
 ~~~
 
-默认非末页阈值是 0.55。下一页顶部能定位到插图时，额外检查超过 0.30 的留白。旧配置若只设 `bottom_blank_ratio` 或 `text_pt`，图片或 LibreOffice 分别沿用该值。需要两种阈值时如上显式写出。
+默认非末页阈值是 0.55。下一页顶部能定位到插图时，额外检查超过 0.25 的留白。旧配置若只设 `bottom_blank_ratio` 或 `text_pt`，图片或 LibreOffice 分别沿用该值。需要两种阈值时如上显式写出。
+
+`review.optimization.max_change_ratio` 默认允许在图片基准高度的 ±25% 内等比调整，图高已有改动时按累计值计算。`max_trials` 默认最多试排 5 次，`safety_pt` 默认预留 8 磅。方案 B 可跨纯正文页向前寻找同节插图，与下一页首图共同调整。逐次记录见 `attempts`，选中序号见 `optimization.selected_attempt`。连续正文最大留白和累计留白见 `optimization.interval`。分节页另列在 `boundaries`，请结合预览判断是否保留。
 
 `review.table.relax_two_line_prose` 默认为 `true`。自然折成两行、至少含六个汉字且未发现末行碎片的格子仍计入统计，免计入大量折行的格数阈值。设为 `false` 可恢复严格计数。可单独设置 `warning_lines: 3`，未指定的 `severe_lines` 自动提高至 4。末行碎片单独判定。
 

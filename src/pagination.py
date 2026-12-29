@@ -188,7 +188,7 @@ def _spacing_issues(rows, layout, options):
                     hint += f"计入 {safety:g} pt 余量，预计需缩小 {1-scale:.1%}。"
                     limit = optimization["max_change_ratio"]
                     if figure["actual_height_cm"]*scale < figure["base_height_cm"]*(1-limit):
-                        hint += f"超过单图调整上限 {limit:.1%}，请考虑调整图文顺序。"
+                        hint += f"超过单图调整上限 {limit:.1%}，请查看多图方案或调整图文顺序。"
                     else:
                         hint += "可试排或调整图文顺序。"
                 else:

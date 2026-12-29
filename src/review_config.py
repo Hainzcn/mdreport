@@ -5,14 +5,14 @@ from copy import deepcopy
 
 DEFAULTS = {
     "quality": "auto", "pages_per_sheet": 8, "page_number_corner": "left",
-    "whitespace": dict(enabled=True, bottom_blank_ratio=0.55, figure_bottom_blank_ratio=0.30, severe_blank_ratio=0.75,
+    "whitespace": dict(enabled=True, bottom_blank_ratio=0.55, figure_bottom_blank_ratio=0.25, severe_blank_ratio=0.75,
                        last_page_blank_ratio=0.75, check_first_page=True, check_single_page=False,
                        ignore_cover=True, ignore_toc=True, downgrade_explicit_breaks=True),
     "equations": dict(center_offset_pt=5, right_offset_pt=3, min_gap_pt=5),
     "overflow": dict(text_pt=4, libreoffice_text_pt=6, object_pt=2),
     "table": dict(enabled=True, warning_lines=2, severe_lines=3, severe_wrapped_cells=3, ignore_manual_breaks=True,
                   relax_two_line_prose=True),
-    "optimization": dict(max_change_ratio=.15, max_trials=3, safety_pt=8),
+    "optimization": dict(max_change_ratio=.25, max_trials=5, safety_pt=8),
     "severity": {},
 }
 LAYOUT_WARNINGS = {"W301", "W303", "W305", "W306", "W307", "W308", "W309", "W310",

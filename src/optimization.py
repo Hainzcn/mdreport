@@ -19,7 +19,7 @@ def allocate(figures, amount, scheme, ratio):
         if capacity > .0001 and abs(old-base) <= base*ratio+.001:
             capacities.append((fig, capacity))
     total = sum(c for _, c in capacities)
-    if amount <= 0 or not capacities or total < amount or (scheme == "B" and len(capacities)<2):
+    if amount <= 0 or not capacities or total + 1e-9 < amount or (scheme == "B" and len(capacities)<2):
         return [], total
     single = next(((f,c) for f,c in capacities if c>=amount), None)
     if scheme == "A" and not single:
@@ -90,13 +90,13 @@ def propose(issue, trace):
     if target:
         issue["anchor_id"] = target["id"]
     fill = (issue["bottom_blank_ratio"]-issue["threshold"])*(rows[n-1]["body_pt"][3]-rows[n-1]["body_pt"][1])/PT
-    # Reach further back only when this page cannot supply the change.
-    def earlier(start, local, scheme, amount):
+    # Growth must start on the page to fill.
+    def growth_group(local):
         group = list(local)
-        if not group or not amount:
+        if not group or not fill:
             return group
-        for previous in range(start-1,0,-1):
-            if allocate(group,amount,scheme,config["max_change_ratio"])[0]:
+        for previous in range(n-1,0,-1):
+            if allocate(group,fill,"C",config["max_change_ratio"])[0]:
                 break
             if rows[previous-1]["protected"] or rows[previous-1]["bottom_blank_ratio"] is None:
                 break
@@ -104,10 +104,26 @@ def propose(issue, trace):
                          and f["section"] == group[0]["section"])
         return group
 
+    # Include the incoming anchor even when the gap ends with prose. Allow
+    # two preceding figures to share the displacement across paragraph breaks.
+    joint = [target] if target else []
+    if missing:
+        by_page = {}
+        for fig in reversed(usable):
+            by_page.setdefault(fig["page"], []).append(fig)
+        for p in range(page, 0, -1):
+            if rows[p-1]["protected"] or rows[p-1]["bottom_blank_ratio"] is None:
+                break
+            for fig in by_page.get(p, []):
+                if not joint or fig.get("section") == joint[0].get("section"):
+                    joint.append(fig)
+            if p in by_page and len(joint) >= (3 if target else 2) and allocate(joint, missing, "B", config["max_change_ratio"])[0]:
+                break
+
     current = [f for f in reversed(usable) if f["page"]==n]
     for name, group, amount in [("A", ([target] if target else [])+prior, missing),
-                                ("B", earlier(page, prior, "B", missing), missing),
-                                ("C", earlier(n, current, "C", fill), fill)]:
+                                ("B", joint, missing),
+                                ("C", growth_group(current), fill)]:
         changes, capacity = allocate(group, amount, name, config["max_change_ratio"])
         if not changes:
             continue
@@ -119,6 +135,33 @@ def propose(issue, trace):
     if not issue["schemes"]:
         issue["status"] = "unavailable"
         issue["unavailable_reason"] = "没有可靠的整体块测量，或可调图的尺寸、清晰度及同页空间不足"
+
+
+def extend_joint(base, new, issue, changes):
+    """A trial can expose the next page-top figure. Rebase its plan on the original."""
+    flow = new["trace"]["flow"]
+    n = issue["page"]
+    if n >= len(flow) or flow[n-1]["protected"] or flow[n-1]["bottom_blank_ratio"] is None:
+        return
+    if flow[n-1]["bottom_blank_ratio"] > issue["threshold"]:
+        return
+    following = next((d for d in new["diagnostics"] if d["code"] == "W320" and
+                      d.get("page") == n+1 and d.get("next_object_type") == "figure"), None)
+    if not following:
+        return
+    probe = dict(following)
+    propose(probe, new["trace"])
+    plan = next((s for s in probe["schemes"] if s["scheme"] == "B"), None)
+    ids = {c["id"] for c in changes}
+    if not plan or probe.get("anchor_id") in ids:
+        return
+    ids.update(c["id"] for c in plan["changes"])
+    figures = [f for f in base["trace"]["figure_sizes"] if f["id"] in ids and f["adjustable"]]
+    if len(figures) != len(ids) or len({f["section"] for f in figures}) != 1:
+        return
+    amount = sum(abs(c["delta_cm"]) for c in changes) + plan["expected_gain_cm"]
+    ratio = base["trace"]["review_settings"]["optimization"]["max_change_ratio"]
+    return allocate(figures, amount, "B", ratio)[0]
 
 
 def recommend(data):

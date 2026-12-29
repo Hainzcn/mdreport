@@ -117,7 +117,41 @@ def issues(data):
     return {d["issue_id"]:d for d in data["diagnostics"] if d.get("schemes")}
 
 
-def regressions(base, new, issue, scheme, changes):
+def interval_stats(base, new, issue, changes):
+    """Compare continuous body pages. Report intentional breaks separately."""
+    before, after = (d["trace"]["flow"] for d in (base, new))
+    start = min([issue["page"]] + [c["page"] for c in changes]) - 1
+    # Stop at the same section boundary even when a page disappeared.
+    def window(rows):
+        for i in range(start, len(rows)):
+            if rows[i]["protected"]:
+                return rows[start:i+1]
+        return rows[start:]
+
+    def stats(rows):
+        ratios = [r["bottom_blank_ratio"] for r in rows if not r["protected"]
+                  and r["bottom_blank_ratio"] is not None]
+        return dict(peak=max(ratios, default=0), total=round(sum(ratios), 4))
+
+    old, current = window(before), window(after)
+    limit = base["trace"]["review_settings"]["whitespace"]["figure_bottom_blank_ratio"]
+    increases, boundaries = [], []
+    for i, (a,b) in enumerate(zip(old,current), start+1):
+        x, y = a["bottom_blank_ratio"], b["bottom_blank_ratio"]
+        if a["protected"] or b["protected"] or x is None or y is None:
+            continue
+        if y > x:
+            increases.append(dict(page=i, before=x, after=y, delta=round(y-x,4)))
+    if old and current and old[-1]["protected"] and current[-1]["protected"]:
+        boundaries.append(dict(reason=old[-1]["protected"], old_page=start+len(old),
+                               page=start+len(current), before=old[-1]["bottom_blank_ratio"],
+                               after=current[-1]["bottom_blank_ratio"]))
+    return dict(first_page=start+1, old_last_page=start+len(old), last_page=start+len(current),
+                before=stats(old), after=stats(current), increases=increases, boundaries=boundaries,
+                new_large_gaps=[c["page"] for c in increases if c["before"] <= limit < c["after"] and c["delta"] > .01])
+
+
+def regressions(base, new, issue, scheme, changes, interval):
     reasons = []
     if new["renderer"] != base["renderer"]:
         reasons.append("引擎变化")
@@ -134,9 +168,18 @@ def regressions(base, new, issue, scheme, changes):
         return Counter(tuple((k,str(v)) for k,v in d.items() if k != "page")
                        for d in data["trace"]["quality_issues"] if d["code"] not in ("W301","W320"))
     def gaps(data):
-        return sum(d["code"] in ("W301","W320") for d in data["trace"]["quality_issues"])
+        rows = data["trace"]["flow"]
+        return sum(d["code"] in ("W301","W320") and not rows[d["page"]-1]["protected"]
+                   for d in data["trace"]["quality_issues"])
     if gaps(new) >= gaps(base):
         reasons.append("留白问题未减少")
+    # Allow for raster rounding of a few rows, not a moved paragraph.
+    if interval["after"]["peak"] > interval["before"]["peak"] + .01:
+        reasons.append("区间最大留白增加")
+    if interval["after"]["total"] > interval["before"]["total"] + .01:
+        reasons.append("区间累计留白增加")
+    if interval["new_large_gaps"]:
+        reasons.append("相邻页新增大块留白")
     if risks(new)-risks(base):
         reasons.append("新增排版、裁切或表格风险")
     if any(row.get("crop_fallback") for row in new["review"]["page_map"].values()):
@@ -178,24 +221,65 @@ def trial_build(build, md, out, source, base, issue, plan, work, status, attempt
         options["cover_values"] = opt.cover_values(base_docx, trace["cover_positions"])
     requests = [f["request"] for f in trace["figure_sizes"] if f.get("request")]
     changes = plan["changes"]
+    joint = plan["scheme"] == "B"
+    best = None
+    low, high = 0., 1.
+
+    def fraction(group):
+        return sum(abs(c["delta_cm"]) for c in group)/sum(c["capacity_cm"] for c in group)
+
+    position = fraction(changes) if joint else 0
+    retryable = {"留白问题未减少", "仍超过留白阈值", "目标图未回流", "末页未回流",
+                 "区间累计留白增加", "区间最大留白增加", "相邻页新增大块留白"}
     bom = b"\xef\xbb\xbf" if source.startswith(b"\xef\xbb\xbf") else b""
     for i in range(cfg["max_trials"]):
+        # Keep earlier successes intact while probing a smaller displacement.
+        folder = work/str(i)
+        folder.mkdir()
         delta = {c["id"]:c["relative_cm"] for c in changes}
         text = source_checks.rewrite_images(source.decode("utf-8-sig"),requests,delta)
         with redirect_stdout(io.StringIO()) as stream:
-            code = build(md, work/out.name, profile_path=Path(trace["profile"]), do_pdf=True, review=True,
+            code = build(md, folder/out.name, profile_path=Path(trace["profile"]), do_pdf=True, review=True,
                          mode="json", options=options, toc_depth=args["toc_depth"], pages=trace["requested_pages"],
                          bibliography=args["bibliography"], csl=args["csl"], trial=dict(text=text, environment=status))
         data = json.loads(stream.getvalue())
         if code or not data.get("log") or not history.valid_pages(data):
             raise ValueError("试排构建或预览失败 " + str(data["diagnostics"])[:600])
         new = history.read(Path(data["log"]))
-        problems = regressions(base,new,issue,plan["scheme"],changes)
-        attempts.append(dict(changes=changes,pages=new["pages"],reasons=problems,
+        interval = interval_stats(base, new, issue, changes)
+        problems = regressions(base,new,issue,plan["scheme"],changes,interval)
+        attempts.append(dict(changes=changes,pages=new["pages"],reasons=problems,interval=interval,
                              blank=[r["bottom_blank_ratio"] for r in new["trace"]["flow"]]))
         if not problems:
-            return new, bom+text.encode(), changes
-        if any(p not in ("留白问题未减少","仍超过留白阈值","目标图未回流","末页未回流") for p in problems):
+            best = new, bom+text.encode(), changes
+            if not joint:
+                break
+        if set(problems) - retryable:
+            break
+        if joint:
+            if problems and not best:
+                extended = opt.extend_joint(base, new, issue, changes)
+                if extended:
+                    changes = extended
+                    low, high = 0., 1.
+                    position = fraction(changes)
+                    continue
+            if problems:
+                low = position
+            else:
+                high = position
+            if high-low < .005 or i+1 == cfg["max_trials"]:
+                break
+            # Probe halfway to the cap, then bisect the last failure/success bracket.
+            position = high if not best and i >= cfg["max_trials"]-2 else (low+high)/2
+            amount = position * sum(c["capacity_cm"] for c in changes)
+            ids = {c["id"] for c in changes}
+            group = [f for f in trace["figure_sizes"] if f["id"] in ids]
+            changes, _ = opt.allocate(group, amount, "B", cfg["max_change_ratio"])
+            if not changes:
+                break
+            continue
+        if "相邻页新增大块留白" in problems:
             break
         # Grow the requested displacement in small steps up to each individual cap.
         sign = 1 if plan["scheme"] == "C" else -1
@@ -208,6 +292,8 @@ def trial_build(build, md, out, source, base, issue, plan, work, status, attempt
         if all(abs(a["delta_cm"]-b["delta_cm"]) < .00001 for a,b in zip(changes,increased)):
             break
         changes = increased
+    if best:
+        return best
     raise ValueError("试排未通过，保留原版。" + "、".join(attempts[-1]["reasons"]))
 
 
@@ -339,6 +425,8 @@ def run(args, build, stack, result):
             before_pages=base["pages"],pages=data["pages"],before_ratio=issue["bottom_blank_ratio"],
             after_ratio=trace["flow"][min(n,data["pages"])-1]["bottom_blank_ratio"],
             undo_argv=opt.argv(md,out)+["--undo","--agent"],switch_argv=result["alternatives"],
+            interval=interval_stats(base,data,issue,changes),
+            selected_attempt=next(i for i,a in enumerate(result["attempts"],1) if a["changes"] is changes),
             attempts=result["attempts"])
         history.atomic(staged/"build.json",data)
         if switch:
@@ -385,6 +473,13 @@ def execute(args,build,mode,shell):
             for change in summary["changes"]:
                 print(f"{change['figure']} 高度 {change['actual_delta_cm']:+.3f} cm")
             print(f"原稿 {summary['before_pages']} 页，留白 {summary['before_ratio']:.1%} → {summary['after_ratio']:.1%}")
+            span = summary.get("interval")
+            if span:
+                a, b = span["before"], span["after"]
+                print(f"连续正文最大留白 {a['peak']:.1%} → {b['peak']:.1%}，累计 {a['total']:.2f} → {b['total']:.2f} 页")
+                for edge in span["boundaries"]:
+                    if edge["before"] != edge["after"] and None not in (edge["before"], edge["after"]):
+                        print(f"保留分页 P{edge['old_page']} → P{edge['page']}，留白 {edge['before']:.1%} → {edge['after']:.1%}，请复核")
         print("待复核",summary["preview"]["path"])
         for argv in summary.get("switch_argv",[]):
             print("切换",shell(argv))

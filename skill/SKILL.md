@@ -102,7 +102,7 @@ PDF 在 Windows 优先用 Word 和 pywin32，失败时回退到 LibreOffice。�
 ## 核对与交付
 
 - W321 时核对两行说明，精简数据格。W322 标有 `fragment` 时优先处理单位或括号断行。W322 须查看每张独立高清局部图。允许改写时须精简并重建，必要保留时说明原因。仅转换原稿时保留原文并报告问题。同表同页的 W317 和 W322 共用一张图，紫色 F 表示同排风险。若 `review.table_review.status` 为 `partial`，按 `unknown` 核对未测格，不能据此判定原文缺失或没有折行。
-- 获准调整版式时，可直接运行留白诊断给出的方案命令。A 缩小单图，B 分摊缩小，C 放大填补。查看唯一的区间图，再决定保留、切换或 `optimize 报告.md --undo`。切换和撤回沿用原输出路径。
+- 获准调整版式时，可直接运行留白诊断给出的方案命令。A 缩小单图，B 联合缩小同节前序图和下页目标图，C 放大填补。每图相对基准默认最多调整 25%。查看区间图并核对 `optimization.interval.boundaries` 中的分节页留白变化，再决定保留、切换或 `optimize 报告.md --undo`。切换和撤回沿用原输出路径。
 
 - 构建摘要列出公式、图片和表格数量。诊断中的 `line` 指向源文件，`page` 指向渲染页。按编号查[故障排查](references/troubleshooting.md)。允许缩小题目时可用 `--fit-title` 试排，最多缩小 2 磅。
 - 使用 `--toc` 时确认 `summary.toc_populated` 为真。`toc_state` 为 `word` 或 `compatibility` 时分别核对 Word 或 LibreOffice 页码。`pending` 表示空域，需在 Word 更新整个目录并保存。PDF 中有目录不能证明 DOCX 目录已填充。允许使用兼容目录时可加 `--toc-fallback libreoffice`。
