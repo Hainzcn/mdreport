@@ -1,3 +1,6 @@
+# 可选个人默认模板，先导入对应的用户预设。
+# default_profile: "user:校内"
+
 # mdreport 个人偏好。保存到主目录的 .mdreport/config.yaml，已有 review 设置可保留。
 # 只改右侧主题名。两个内置模板初始都使用 Mermaid 的 default 主题。
 # 统一设置时删除 profiles 段，只保留 theme。

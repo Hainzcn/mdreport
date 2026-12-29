@@ -9,7 +9,8 @@ mdreport 是一款面向智能体的技能，用于程序化生成 Word 报告�
 - **多级列表与自动目录**　一级至三级标题使用 Word 原生多级列表编号。加上 `--toc` 即可插入目录域，Word 根据标题生成目录并更新页码。
 - **题注与交叉引用**　图表题注和公式编号使用原生 `SEQ` 域，正文通过 `REF` 域引用编号。在 Word 中可以跳转到引用目标，也可以更新域刷新编号。
 - **可编辑公式**　源稿中的行内和独立 LaTeX 公式经 Pandoc 转换为 Word 原生公式（OMML），交付后仍可用 Word 公式编辑器修改。
-- **模板与样式**　标题、正文、题注和表格使用模板中的对应样式。可导入已有 Word 样板，复用字体、页边距和页脚等设置。
+- **模板与样式**　标题、正文、题注和表格使用模板中的对应样式。可导入已有 Word 样板，复用字体、页边距和页脚等设置，也可保存为用户预设。
+- **报告封面**　支持[独立空白封面和报告装配](skill/references/covers.md)，用 Word 制表位居中填写署名。
 
 ## 构建流程
 
@@ -302,7 +303,9 @@ python src/mdreport.py check  <input.docx> [--agent | --json]
 python src/mdreport.py pdf    <input.docx> [--agent | --json]
 python src/mdreport.py styles [template.docx] [--profile <name|yaml>] [--json]
 python src/mdreport.py profiles [--project <dir>] [--json]
-python src/mdreport.py import-template <sample.docx> --name <name> [--project <dir>] [--map role=style] [--confirm] [--json]
+python src/mdreport.py import-template <sample.docx> --name <name> [--project <dir>] [--scope project|user] [--mode faithful|enhanced] [--map role=style] [--extract-cover] [--confirm] [--json]
+python src/mdreport.py set-default <user:name|default|academic> [--json]
+python src/mdreport.py cover [--project <dir>] [--template course] [--blank] -o <cover.docx> [--pdf] [--review] [--json]
 ```
 
 | 子命令 | 功能 | 输出 |
@@ -313,7 +316,9 @@ python src/mdreport.py import-template <sample.docx> --name <name> [--project <d
 | `check` | 只读检查 Markdown 或 Word 文件 | 返回 Markdown 摘要与诊断，或 DOCX 中的失效书签与引用 |
 | `pdf` | 已有 docx 转 PDF | `.pdf`，附带页数 |
 | `styles` | 检查模板的常用样式 | 文本列出匹配情况，JSON 给出候选与角色映射 |
-| `profiles` | 列出内置和项目模板 | 名称、配置路径 |
+| `profiles` | 列出内置、项目和用户模板 | 名称、作用域、配置路径 |
+| `set-default` | 修改用户默认模板 | 内置名或 `user:名称` |
+| `cover` | 导出可编辑的独立封面 | DOCX，可选 PDF 和预览 |
 | `import-template` | 识别样式并按需保存 | 映射及注意事项，确认后输出配置路径 |
 
 | 选项 | 适用命令 | 说明 |
@@ -333,7 +338,7 @@ python src/mdreport.py import-template <sample.docx> --name <name> [--project <d
 | `--agent` | build、check、pdf | 精简文本。构建时若同类源文件诊断超过 5 条，可在日志中查看完整列表 |
 | `--json` | 所有子命令 | 标准输出只返回一个 JSON 对象。与 `--agent` 互斥 |
 | `--rebuild-ref` | `build` | 强制从 `reference.source` 重新抽取参考文档 |
-| `--profile` | build、doctor、check、styles | 模板名或配置文件，默认使用 default |
+| `--profile` | build、doctor、check、styles | 命令行模板名或配置文件优先，其次为项目模板、用户默认值和内置 default |
 | `--project` | 模板相关命令、build、check | 指定查找或导入项目模板及读取 mdreport.yaml 的项目根目录 |
 | `--no-project-config` | Markdown 的 build、check | 本次跳过 mdreport.yaml |
 | `--no-toc` | build | 本次取消报告的自动目录，不能与 --toc 或 --toc-depth 同用 |
@@ -534,9 +539,31 @@ python src/mdreport.py import-template 样板.docx --name 校内 --project 项�
 python src/mdreport.py build 项目/报告.md --profile 校内 --agent --review
 ~~~
 
-优先按中英文样式名匹配，标题还可按唯一大纲级别识别。用 `--map "body=实验正文"` 等手动指定。导入时保留已有定义，从默认模板补充缺失的标准样式，处理样式编号冲突。保存的 `项目/.mdreport/profiles/校内/` 可独立迁移。技能目录无需写入。详见 [模板维护](skill/references/templates.md)。
+按样式名、大纲级别、实际使用次数匹配。用 `--map "body=实验正文"` 等手动指定。导入时保留已有定义，从默认模板补充缺失的标准样式，处理样式编号冲突。保存的 `项目/.mdreport/profiles/校内/` 可独立迁移。技能目录无需写入。详见 [模板维护](skill/references/templates.md)。
 
-参考文档由 `src/build_reference.py` 从样板文档抽取，仅保留样式表、编号、主题、字体表、页面设置与页脚，剔除正文、图片与多余关系，避免 pandoc 将样板中的图片复制进每份输出。同时为 `firstLineChars` 补充等值 `firstLine` 回退值，使 Word 与 LibreOffice 的首行缩进表现一致。
+新导入默认使用忠实模式 `faithful`。希望应用技能的标题编号、三线表等规则时传入 `--mode enhanced`。跨项目保存用 `--scope user`，预设位于 `~/.mdreport/profiles/`。保存预设不会改变用户默认值。以下命令演示导入和单独生成封面。
+
+~~~powershell
+python src/mdreport.py import-template 样板.docx --name 课程设计 --scope user --extract-cover --json
+python src/mdreport.py import-template 样板.docx --name 课程设计 --scope user --extract-cover --confirm --json
+python src/mdreport.py cover --template course --blank -o 空白封面.docx --review
+~~~
+
+在项目的 `mdreport.yaml` 写入下列配置即可装配封面。课题默认取文档题目。省略 `template` 时优先使用随预设保存的封面。详见[封面配置](skill/references/covers.md)。
+
+~~~yaml
+profile: "user:课程设计"
+cover:
+  enabled: true
+  template: course
+  mode: filled
+  body_page_start: 1
+  values:
+    student_id: "00123456"
+    author: 示例姓名
+~~~
+
+参考文档由 `src/build_reference.py` 从样板文档抽取，仅保留样式表、编号、主题、字体表、页面设置与页脚，剔除正文、图片与多余关系，避免 pandoc 将样板中的图片复制进每份输出。增强模式还为 `firstLineChars` 补充等值 `firstLine` 回退值，使 Word 与 LibreOffice 的首行缩进表现一致。
 
 更换模板：
 
@@ -583,7 +610,7 @@ python src/build_reference.py 样板.docx 参考.docx
 ## 已知限制
 
 - **目录和交叉引用。** Word 与 LibreOffice 可按不同方式分页。使用 `--page-cache word` 时若 Word 无法测量页码，会明确报告 W409。文档仍含可更新的目录。交付前核对目标应用中的实际分页。
-- **样板和分节。** 导入仅采用最后一节的页面设置与简单页眉页脚，页眉页脚中的文字需自行核对。含图片或外部关系的复杂页眉页脚会跳过。新报告可使用横竖向分节，可将题目与信息行单独排到首页，未提供专用封面模板、分节页码重启或逐节更换页眉。
+- **样板和分节。** 导入仅采用最后一节的页面设置与简单页眉页脚，页眉页脚中的文字需自行核对。含图片或外部关系的复杂页眉页脚会跳过。用户级预设会清除旧页眉页脚文字并重建页码域。规则首页可选提取，校徽、文本框和表格等复杂封面暂不自动复用。
 - **公式依赖 pandoc 的 OMML 转换**，字体与编号规则由模板决定。
 - **不支持单元格合并。** Markdown 表格语法不具备该能力，需要合并时应在 Word 中另行处理。
 - **列宽为启发式估算。** 基于字符宽度的近似值，内容极长或中英混排比例特殊时可能仍需人工微调。
@@ -602,7 +629,7 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-Skill v2.13.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
+Skill v2.14.0。验证环境为 Windows、Python 3.10.11、Pandoc 3.12.1、Microsoft Word 16.0、LibreOffice 26.8.3.1 和 PyMuPDF 1.28.2。
 
 ## 许可证
 

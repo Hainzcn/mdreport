@@ -56,6 +56,17 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(proc.returncode, status, proc.stdout + proc.stderr)
         return json.loads(proc.stdout)
 
+    def test_builtin_paragraph_alignment(self):
+        for filename in ("reference.docx", "academic.docx"):
+            with self.subTest(template=filename), ZipFile(self.skill / "assets/templates" / filename) as z:
+                styles = ET.fromstring(z.read("word/styles.xml"))
+                paragraphs = {s.find(W+"name").get(W+"val"): s for s in styles.findall(W+"style")
+                              if s.get(W+"type") == "paragraph"}
+                for name in ("Normal", "Body Text", "heading 1", "heading 2", "heading 3", "Title"):
+                    jc = paragraphs[name].find(W+"pPr/"+W+"jc")
+                    self.assertIsNotNone(jc, name)
+                    self.assertEqual(jc.get(W+"val"), "center" if name == "Title" else "both", name)
+
     def test_default_and_width_override_keep_compact_body(self):
         profile = self.work / "wide.yaml"
         profile.write_text("extends: default\nfigure: {max_width_cm: 19.5}\n", encoding="utf8")

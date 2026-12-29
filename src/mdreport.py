@@ -25,6 +25,8 @@ sys.path.insert(0, str(HERE))
 
 import environment
 import diagrams
+import cover
+import style_analysis
 import optimization
 import history  # noqa: E402
 import docxpost  # noqa: E402
@@ -59,13 +61,15 @@ def project_defaults(args, root, options):
     if yaml is None:
         raise BuildError("E200", "缺少 PyYAML，请运行 python -m pip install PyYAML")
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+        data = cover.read_yaml(path)
         if not isinstance(data, dict):
             raise ValueError("请填写项目设置映射")
         keys = {"profile", "bibliography", "csl", "toc", "toc_depth"}
         if not keys.intersection(data) and ("extends" in data or "reference" in data):
             return  # A legacy profile with this filename still requires --profile.
-        keys.add("mermaid")
+        keys.update(("mermaid", "cover"))
+        if "cover" in data:
+            options["cover_config"] = str(path)
         for name in data:
             if name not in keys:
                 raise ValueError(f"不支持项目字段 {name}，排版设置请放入单独的 profile 文件")
@@ -81,10 +85,8 @@ def project_defaults(args, root, options):
                 options["mermaid_theme"] = theme
         if "profile" in data and args.profile is DEFAULT_PROFILE:
             name = string("profile", data["profile"])
-            if name in profiles.BUNDLED:
-                args.profile = profiles.BUNDLED[name]
-            elif re.fullmatch(r"[\w-]+", name):
-                args.profile = profiles.project_dir(root) / name / "profile.yaml"
+            if re.fullmatch(r"(?:(?:project|user):)?[\w-]+", name):
+                args.profile = profiles.resolve(name, root)
             elif Path(name).suffix.lower() in (".yaml", ".yml"):
                 args.profile = root / name
             else:
@@ -109,26 +111,35 @@ def project_defaults(args, root, options):
         raise BuildError("E201", f"请检查 {path}。{exc}。可用 --no-project-config 跳过。") from exc
 
 
-def configured_profile(path, *, automatic=False):
+def user_preferences(*, creating=False):
     """Load personal preferences only for the requested build/check/doctor."""
     location = os.getenv("MDREPORT_CONFIG")
     user = {}
     source = None
     if location != "off":
         config = Path(location).expanduser() if location else Path.home() / ".mdreport/config.yaml"
-        if location or config.exists():
+        if (location and not creating) or config.exists():
             if yaml is None:
                 raise BuildError("E200", "缺少 PyYAML，请运行 python -m pip install PyYAML")
             try:
-                data = yaml.safe_load(config.read_text(encoding="utf-8-sig"))
-                if not isinstance(data, dict) or not data or not set(data) <= {"review", "mermaid"}:
-                    raise ValueError("用户配置仅支持 review 和 mermaid，模板请用 --profile 指定")
+                data = cover.read_yaml(config)
+                if not isinstance(data, dict) or not data or not set(data) <= {"review", "mermaid", "default_profile"}:
+                    raise ValueError("用户配置仅支持 review、mermaid 和 default_profile")
                 review_config.resolve(data.get("review", {}))
                 diagrams.settings(data.get("mermaid", {}), personal=True)
+                default = data.get("default_profile", "default")
+                if not isinstance(default, str) or (default not in profiles.BUNDLED and not
+                        re.fullmatch(r"user:[\w-]{1,64}", default)):
+                    raise ValueError("default_profile 请使用内置名或 user:名称")
                 user = data
                 source = str(config.resolve())
             except (OSError, ValueError, yaml.YAMLError) as exc:
                 raise BuildError("E201", f"请检查用户配置 {config}。{exc}") from exc
+    return user, source
+
+
+def configured_profile(path, *, automatic=False, preferences=None):
+    user, source = preferences if preferences is not None else user_preferences()
     prof = load_profile(path, user=user.get("review"), themes=user.get("mermaid"))
     if automatic:
         # A report directory cannot opt into executable readers/filters or template writes.
@@ -257,6 +268,7 @@ def load_profile(path: Path, parents=(), *, user=None, themes=None) -> dict:
     ck = raw.get("checks", {})
 
     cfg = {
+        "faithful": raw.get("mode") == "faithful",
         "title_style": st.get("title", "Title"),
         "title_size_pt": size,
         "body_style": st.get("body", "Body Text"),
@@ -404,6 +416,13 @@ def parse_md(md: Path, cfg: dict, result: Result):
 def check_source(md: Path, prof: dict, result: Result):
     result.layout.setdefault("caption_numbering", prof["cfg"].get("numbering", {}).get("captions", "continuous"))
     info = parse_md(md, prof["cfg"], result)
+    if result.layout.get("cover_config"):
+        result.layout["review_settings"] = prof["review"]
+        path = Path(result.layout["cover_config"])
+        title = next((text for _, level, text in info["headings"] if level == 1), "")
+        if not prof["cfg"]["title_from_first_h1"]:
+            title = ""
+        cover.prepare(cover.read_yaml(path)["cover"], path.parent, prof, result, title)
     lines = info["lines"]
     reader = prof["raw"].get("pandoc", {}).get("from", DEFAULT_READER)
     source_checks.inspect_source(info, prof["cfg"], result, reader)
@@ -586,7 +605,7 @@ def build_docx(md, out, prof, result, rebuild):
         if counts != before:
             raise BuildError("E301", "后处理改变了公式、图片或表格数量，请检查模板与源文档")
         result.counts = dict(zip(("equations", "figures", "tables"), counts))
-        if result.trace["publishing"]["pandoc_args"] or result.layout.get("toc_depth"):
+        if result.trace["publishing"]["pandoc_args"] or result.layout.get("toc_depth") or result.layout.get("cover_rows"):
             with zipfile.ZipFile(tmp) as z:
                 doc = ET.fromstring(z.read("word/document.xml"))
             links, _, bad = word_fields.references(doc, with_count=True)
@@ -711,7 +730,7 @@ def shell_command(args):
     return shlex.join(args)
 
 
-def cmd_doctor(profile_path, as_json=False, explicit=False):
+def cmd_doctor(profile_path, as_json=False, explicit=False, *, selection=None, automatic=False):
     """Verify Office using a disposable document and inspect templates read-only."""
     checks = []
     prof = {}
@@ -737,7 +756,7 @@ def cmd_doctor(profile_path, as_json=False, explicit=False):
     record("PyYAML", True, yaml_ok, yaml.__file__ if yaml_ok else "python -m pip install -U PyYAML", version)
     binary("Pandoc", shutil.which("pandoc"), True, "请安装 Pandoc 并加入 PATH，用 pandoc --version 核对。")
     try:
-        prof = configured_profile(profile_path)
+        prof = configured_profile(profile_path, automatic=automatic)
     except (BuildError, *FILE_ERRORS) as exc:
         record("profile", True, False, f"{profile_path}。{exc}")
         record("template", True, False, "请先修复配置，再检查模板。")
@@ -797,13 +816,15 @@ def cmd_doctor(profile_path, as_json=False, explicit=False):
     if as_json:
         print(json.dumps(dict(environment=status, diagnostics=[] if office else [
                               dict(code="E205", severity="error", category="environment", message=environment.failure(status))],
-                              command="doctor", status="ok" if ok else "error", exit_code=code,
+                              command="doctor", profile=selection, status="ok" if ok else "error", exit_code=code,
                               ready=ready, checks=checks, user_config=prof.get("user_config"),
                               mermaid_theme=prof.get("mermaid_theme"), mermaid_themes=diagrams.THEMES,
                               review_settings=prof.get("review"), pagination=prof.get("cfg", {}).get("pagination"),
                               recommended_argv=invocation,
                               repair_argv=repairs), ensure_ascii=False))
     else:
+        if selection:
+            print("模板", selection["scope"], selection["name"], selection["path"])
         if prof.get("user_config"):
             print("用户配置 " + prof["user_config"])
         if prof.get("mermaid_theme"):
@@ -830,10 +851,73 @@ def page_numbers(value):
     raise argparse.ArgumentTypeError("请用逗号分隔从 1 开始的页码，如 1,3")
 
 
+def trial_profile(folder, mapping):
+    """Run the real conversion and validation pipeline entirely in staging."""
+    work = folder.parent
+    draft = work / "trial.md"
+    output = work / "trial.docx"
+    draft.write_text("# 试排题目\n\n## 试排标题1\n\n试排正文\n\n连续正文\n\n### 试排标题2\n\n"
+                     "#### 试排标题3\n\n表 1 试排表题\n\n|甲|乙|\n|---|---|\n|1|2|\n\n"
+                     "- 列表\n\n~~~\n试排代码\n~~~\n\n![图 1 试排图题](trial.png)\n", encoding="utf8")
+    import base64
+    (work / "trial.png").write_bytes(base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+    result = Result("build")
+    publishing.options(draft, result)
+    result.layout["page_cache"] = "off"
+    build_docx(draft, output, load_profile(folder / "profile.yaml"), result, False)
+    if not result.docx:
+        raise BuildError("E204", "合成样稿试排失败，请核对样式映射和参考文档。")
+    if (folder / "cover.yaml").exists():
+        draft_result = Result("cover")
+        profile = load_profile(folder / "profile.yaml")
+        cover.prepare(dict(enabled=True, mode="blank"), folder, profile, draft_result)
+        preview = folder / "cover-preview.docx"
+        cover.standalone(folder/"reference.docx", preview, draft_result.layout)
+        validate_docx(preview, final=True)
+    return style_analysis.compare(output, mapping)
+
+
+def standalone(args, project, options):
+    if args.target or not args.output:
+        raise BuildError("E201", "cover 请用 -o 指定输出 DOCX。")
+    prof = configured_profile(args.profile, automatic=options.get("auto_profile"))
+    ref = ensure_reference(prof["raw"], inspect_only=True)
+    output = Path(args.output).resolve().with_suffix(".docx")
+    if output == ref.resolve() or output == prof["raw"]["reference"].get("source"):
+        raise BuildError("E300", "请使用不同于参考文档的输出路径。")
+    result = Result("cover", args.review)
+    result.layout.update(options, review_settings=prof["review"])
+    settings = cover.read_yaml(Path(options["cover_config"]))["cover"] if "cover_config" in options else {}
+    if not isinstance(settings, dict):
+        raise BuildError("E201", "cover 需要键值映射。")
+    settings = dict(settings, enabled=True)
+    if args.template:
+        settings["template"] = args.template
+    if args.blank:
+        settings["mode"] = "blank"
+    cover.prepare(settings, project.resolve(), prof, result)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent) as work:
+        tmp = Path(work) / "cover.docx"
+        cover.standalone(ref, tmp, result.layout)
+        validate_docx(tmp, final=True)
+        result.docx = publish_docx(tmp, output, result)
+    code = 0
+    if args.review or args.pdf:
+        result.start_log(output)
+        result.layout.update(review_requested=args.review)
+        if result.log:
+            code = render(result, args.pdf, set())
+        else:
+            code = 1
+    return result.finish(code, "json" if args.json else "agent" if args.agent else "text")
+
+
 def main():
     ap = argparse.ArgumentParser(prog="mdreport", description="Markdown → Word 报告导出")
-    ap.add_argument("--version", action="version", version="%(prog)s 2.13.0")
-    ap.add_argument("command", choices=["build", "optimize", "clean", "check", "pdf", "styles", "doctor", "profiles", "import-template"])
+    ap.add_argument("--version", action="version", version="%(prog)s 2.14.0")
+    ap.add_argument("command", choices=["build", "optimize", "clean", "check", "pdf", "styles", "doctor", "profiles", "import-template", "set-default", "cover"])
     ap.add_argument("target", nargs="?", help="build/check 传 md；pdf 传 docx；styles 可传模板")
     ap.add_argument("-o", "--output", help="输出 docx 路径")
     action = ap.add_mutually_exclusive_group()
@@ -846,6 +930,11 @@ def main():
     ap.add_argument("--profile", default=DEFAULT_PROFILE, help="模板名或配置 YAML 路径")
     ap.add_argument("--project", type=Path, help="项目模板所在的项目目录，默认为源文件目录或命令工作目录")
     ap.add_argument("--no-project-config", action="store_true", help="跳过原稿或 --project 目录的 mdreport.yaml")
+    ap.add_argument("--scope", choices=("user", "project"))
+    ap.add_argument("--mode", choices=("faithful", "enhanced"))
+    ap.add_argument("--extract-cover", action="store_true", help="尝试提取规则首页并清空填写值")
+    ap.add_argument("--template", help="独立封面布局名或 YAML 路径")
+    ap.add_argument("--blank", action="store_true", help="独立生成空白封面")
     ap.add_argument("--name", help="导入模板的项目名称")
     ap.add_argument("--map", dest="mapping", action="append", default=[], metavar="角色=样式名")
     ap.add_argument("--confirm", action="store_true", help="确认并保存样板的样式映射和参考文档")
@@ -882,8 +971,8 @@ def main():
     output.add_argument("--json", action="store_true", help="标准输出只返回一个 JSON 对象")
     a = ap.parse_args()
     markdown = a.command in ("build", "check") and a.target and Path(a.target).suffix.lower() != ".docx"
-    if a.no_project_config and not markdown:
-        ap.error("--no-project-config 仅用于 Markdown 的 build 或 check")
+    if a.no_project_config and not markdown and a.command not in ("cover", "profiles", "doctor"):
+        ap.error("--no-project-config 可用于 Markdown 的 build、check，以及 cover、doctor 和 profiles")
     if a.no_toc and (a.command != "build" or a.toc or a.toc_depth):
         ap.error("--no-toc 仅用于 build，不能和 --toc 或 --toc-depth 同用")
     if a.command == "optimize":
@@ -905,8 +994,8 @@ def main():
         options["caption_numbering"] = a.caption_numbering
     if a.command != "build" and a.page_cache:
         ap.error("--page-cache 仅用于 build")
-    if a.renderer and a.command not in ("build", "pdf"):
-        ap.error("--renderer 仅用于 build 或 pdf")
+    if a.renderer and a.command not in ("build", "pdf", "cover"):
+        ap.error("--renderer 仅用于 build、cover 或 pdf")
     if a.page_cache == "word" and a.renderer == "libreoffice":
         ap.error("请在同一引擎上更新页码和渲染")
     if a.page_cache == "libreoffice" and a.renderer == "word":
@@ -920,6 +1009,8 @@ def main():
     if a.review_quality:
         a.review = True
         options["review_quality"] = a.review_quality
+    if a.command == "cover" and a.review_against:
+        ap.error("--review-against 仅用于 build")
     if a.reviewed_pages and not a.review_against:
         ap.error("--reviewed-pages 需要 --review-against 指定上次构建日志")
     if a.review_against:
@@ -927,33 +1018,61 @@ def main():
         options.update(review_against=a.review_against, reviewed_pages=a.reviewed_pages)
     if a.command != "clean" and (a.keep_runs is not None or a.dry_run):
         ap.error("--keep-runs 和 --dry-run 仅用于 clean")
-    if a.command != "build" and (a.review or a.review_pages or a.pdf or (a.output and a.command not in ("clean","optimize"))
+    if a.command != "cover" and (a.template or a.blank):
+        ap.error("--template 和 --blank 仅用于 cover")
+    if a.command != "build" and ((a.command != "cover" and (a.review or a.pdf)) or a.review_pages
+                                 or (a.output and a.command not in ("clean", "optimize", "cover"))
                                  or a.rebuild_ref or a.toc or a.toc_depth):
         ap.error("--toc、--toc-depth、--review、--review-quality、--review-pages、--pdf、-o 和 --rebuild-ref 仅用于 build")
     if a.command not in ("build", "check") and (a.bibliography or a.csl):
         ap.error("--bibliography 和 --csl 仅用于 build 或 check")
-    if a.command != "import-template" and (a.name or a.mapping or a.confirm):
-        ap.error("--name、--map 和 --confirm 仅用于 import-template")
+    if a.command != "import-template" and (a.name or a.mapping or a.confirm or a.scope or a.mode or a.extract_cover):
+        ap.error("--name、--map、--scope、--mode、--extract-cover 和 --confirm 仅用于 import-template")
     explicit_profile = a.profile is not DEFAULT_PROFILE
     project = a.project or (Path(a.target).resolve().parent if a.command in ("build", "check")
                             and a.target else Path.cwd())
     try:
-        if markdown:
+        if a.command == "set-default":
+            location = os.getenv("MDREPORT_CONFIG")
+            if location == "off" or not a.target:
+                raise BuildError("E201", "请启用个人配置并指定默认模板。")
+            config = Path(location).expanduser() if location else Path.home() / ".mdreport/config.yaml"
+            prefs = user_preferences(creating=True)
+            path = profiles.resolve(a.target, project)
+            configured_profile(path, automatic=True, preferences=prefs)
+            profiles.set_default(a.target, config, prefs[0])
+            return profiles.show(a.command, dict(default_profile=a.target, config=str(config)), a.json)
+        if markdown or a.command in ("profiles", "doctor", "cover"):
             project_defaults(a, project, options)
+            if a.profile is DEFAULT_PROFILE and yaml is not None:
+                user, _ = user_preferences()
+                if "default_profile" in user:
+                    a.profile = profiles.resolve(user["default_profile"], project)
+                    options["auto_profile"] = True
             if options.get("auto_profile") and a.rebuild_ref:
                 raise BuildError("E201", "--rebuild-ref 重建项目模板时请显式指定 --profile。")
         if markdown and not explicit_profile and not options.get("auto_profile"):
             options["suggest_profiles"] = project
         a.profile = profiles.resolve(a.profile, project)
+        if markdown or a.command in ("profiles", "doctor", "cover"):
+            options["selection"] = profiles.describe(a.profile, project)
+        if a.command == "cover":
+            return standalone(a, project, options)
         if a.command == "profiles":
             if a.target:
                 ap.error("请用 profiles --project 目录 查看指定项目的模板")
-            return profiles.show(a.command, dict(profiles=profiles.available(project)), a.json)
+            if not a.profile.is_file():
+                raise BuildError("E201", f"找不到所选模板 {a.profile}，请检查默认值或显式指定 --profile。")
+            items = profiles.available(project)
+            return profiles.show(a.command, dict(profiles=items, selected=options["selection"],
+                                 entries=[profiles.describe(p, project) for p in items.values()]), a.json)
         if a.command == "import-template":
             if not a.target:
                 ap.error("import-template 请指定样板 DOCX")
             data = profiles.import_sample(Path(a.target), project, a.name, a.mapping, a.confirm,
-                                          load_profile(DEFAULT_PROFILE)["raw"], validate_docx)
+                                          load_profile(DEFAULT_PROFILE)["raw"], validate_docx,
+                                          trial=trial_profile, scope=a.scope or "project", mode=a.mode or "faithful",
+                                          extract_cover=a.extract_cover)
             return profiles.show(a.command, data, a.json)
         if a.command == "styles":
             ref = Path(a.target) if a.target else ensure_reference(load_profile(a.profile)["raw"], inspect_only=True)
@@ -967,7 +1086,8 @@ def main():
     if a.command == "doctor":
         if a.target:
             ap.error("检查指定配置请使用 doctor --profile 配置.yaml")
-        return cmd_doctor(a.profile, a.json, explicit_profile)
+        return cmd_doctor(a.profile, a.json, explicit_profile, selection=options["selection"],
+                          automatic=options.get("auto_profile"))
     mode = "json" if a.json else "agent" if a.agent else "text"
     if not a.target:
         ap.error(f"{a.command} 请给出输入文件路径")

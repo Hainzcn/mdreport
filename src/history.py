@@ -83,7 +83,7 @@ def publish(log, data):
     parent = log.parent.parent
     with locked(parent):
         atomic(log, data)
-        if data["status"] != "ok":
+        if data["status"] != "ok" or data.get("command") == "cover":
             return
         pointer = dict(run=log.parent.name, source=data["source"]["path"], output=data["docx"])
         atomic(parent / POINTERS[0], pointer)

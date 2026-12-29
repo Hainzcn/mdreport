@@ -20,6 +20,9 @@ def _key(text):
 
 def _body(page, layout):
     width, height = page.rect.width, page.rect.height
+    if layout.get("cover_margins") and page.number < layout.get("cover_pages", 1):
+        m = layout["cover_margins"]
+        return pymupdf.Rect(m["left"]/20, m["top"]/20, width-m["right"]/20, height-m["bottom"]/20)
     sizes = layout.get("page_sizes", [layout.get("page_size", (width, height))])
     if "margins" in layout and any(abs(w - width) < 2 and abs(h - height) < 2 for w, h in sizes):
         left, top, right, bottom = layout["margins"]
@@ -42,6 +45,8 @@ def _blank_ratio(page, body, pictures):
 
 
 def _front_matter(n, lines, pictures, layout, options):
+    if layout.get("cover_rows") and n <= layout.get("cover_pages", 1):
+        return "cover" if options["ignore_cover"] else None
     if not lines or pictures:
         return
     parts = [_key(text) for _, text in lines]
@@ -53,6 +58,10 @@ def _front_matter(n, lines, pictures, layout, options):
             return "cover"
     if not options["ignore_toc"] or not layout.get("toc"):
         return
+    # Generated covers always put the TOC in its own section. Imported
+    # style-bound numbering can add prefixes absent from the source labels.
+    if layout.get("cover_rows") and n == layout.get("cover_pages", 1)+1 and parts[0] == "目录":
+        return "toc"
     # Require directory evidence and no ordinary paragraphs. Renderers can
     # split page numbers and dot leaders into separate text runs.
     entries = {_key(row[1]) for row in layout["toc"]}
@@ -608,7 +617,7 @@ def inspect_pages(doc, layout):
     outline = {}
     for _, title, number in doc.get_toc():
         outline.setdefault(number, {})[_key(title)] = title
-    issues = []
+    issues = list(layout.get("cover_findings", []))
     placed = []
     previous_images = []
     previous_lines = []
@@ -664,7 +673,8 @@ def inspect_pages(doc, layout):
                          references=n == len(doc) and _reference_continuation(
                              previous_lines, lines, layout.get("bibliography_text"))))
         for excess in overflows:
-            _locate(excess, lines, layout)
+            if n > layout.get("cover_pages", 0):
+                _locate(excess, lines, layout)
             clipped = excess["region"] == "纸面"
             msg = "{kind}超出{region}{edge}侧约 {excess_pt} pt，请核对边距、列宽或长行。".format(**excess)
             issues.append(dict(page=n, code="W309" if clipped else "W307", message=msg,
@@ -706,6 +716,8 @@ def inspect_pages(doc, layout):
         row["protected"] = protected.get(n)
         # Only the leading baselines are needed for the next block estimate.
         row["lines"] = row["lines"][:4]
+        if n <= layout.get("cover_pages", 0):
+            row.update(start="", end="", lines=[])
     layout["flow"] = rows
     layout["whitespace_exemptions"] = {str(n): r["skip"] for n, r in enumerate(rows, 1) if r["skip"]}
     issues.extend(_formula_pages(layout, formula_pages))

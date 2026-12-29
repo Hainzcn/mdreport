@@ -72,6 +72,10 @@ python "./scripts/mdreport.py" check "报告.docx" --agent
 | W408 | Word 自动化失败，已尝试 LibreOffice。检查 Word 注册、pywin32、文档中的外部资源及日志中的原始错误。用 `--renderer word` 禁止切换。 |
 | W409 | 页码未缓存。若 `page_cache.toc` 为 `pending`，目录只有空域。请在 Word 中按 Ctrl+A、F9，更新整个目录并保存后重新打开核对。 |
 | W410 | 缓存来自 LibreOffice，Word 分页可能不同。交付 Word 时优先使用 `--page-cache word`。 |
+| W501 / W502 | 旧报告样式有多个候选或试排有格式差异。查看 `mapping` 和 `trial.differences`，用 `--map` 指定正确样式。 |
+| W511 / W512 | 封面字段可能换行、缺字或封面超过一页。核对字段宽度、字号、行高、段间距及相邻页。 |
+| W513 / W514 | 封面字体未找到或必填字段缺失。核对字体、`cover.values` 和填写模式。 |
+| I515 | 课题与原题不同或题目带复杂内容，已保留正文题目。 |
 
 同一页可能有多条诊断。`review.flagged_pages` 列出所有红底页码，`review.details[].codes` 给出每张高清图关联的警告。单独请求的正常高清页仍为绿色数字。多栏、装饰图形、特殊页眉页脚和无法提取的文字会影响判断。
 

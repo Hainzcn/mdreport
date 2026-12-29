@@ -23,9 +23,10 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 if __package__:
-    from . import heading_numbers, page_breaks, publishing, word_fields, word_lists
+    from . import cover, heading_numbers, page_breaks, publishing, word_fields, word_lists
     from .reporting import BuildError
 else:
+    import cover
     import heading_numbers
     import page_breaks
     import publishing
@@ -586,7 +587,7 @@ def process_table(tbl: str, book: StyleBook, cfg: dict, stats: dict, layout) -> 
             elif re.search(r"<w:tcW\b[^>]*/>", cell):
                 tcpr += re.search(r"<w:tcW\b[^>]*/>", cell).group(0)
             tcpr += "".join(re.findall(r'<w:(?:gridSpan|[vh]Merge)\b[^>]*/>', cell))
-            if is_head and len(rows) > 1:
+            if is_head and len(rows) > 1 and cfg.get("borders") != "style":
                 tcpr += header_border(cfg)
             tcpr += '<w:vAlign w:val="center" /></w:tcPr>'
 
@@ -815,6 +816,9 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
     sect_end = doc.index("</w:sectPr>", body_e) + len("</w:sectPr>")
     original = sect = doc[body_e:sect_end]
 
+    has_cover = bool(layout.get("cover_rows"))
+    if has_cover:
+        sect = cover.body_section(sect, layout)
     tspan = table_spans(body)
     blocks = [(s, e, "tbl", body[s:e]) for s, e in tspan]
     blocks += [(s, e, "p", x) for s, e, x in paragraphs(body) if not inside(s, tspan)]
@@ -893,7 +897,8 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
         if name in code_names:
             if code_id:
                 p = set_pstyle(p, code_id)
-            p = format_code(p, cfg.get("code", {}), body_width, stats)
+            if not cfg.get("faithful") or cfg.get("code", {}).get("font"):
+                p = format_code(p, cfg.get("code", {}), body_width, stats)
             out_blocks.append((s, e, "p", p))
             continue
 
@@ -906,6 +911,11 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
             if (level == 1 and not seen_title and title_id and cfg.get("title_from_first_h1", True)
                     and not (layout.get("citation_args") and 'w:name="_bibliography"' in p)):
                 p = set_pstyle(heading_numbers.FLAG.sub("", p), title_id)
+                if has_cover and cover.consume_title(p, visible_text(p), layout):
+                    fields.heading(p, visible_text(p))
+                    seen_title = True
+                    out_blocks.append((s, e, "consumed", ""))
+                    continue
                 remember(layout, "title", p)
                 if "<w:br" in p:
                     p = add_jc_center(p)
@@ -924,7 +934,8 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
                     p = set_pstyle(p, target)
                 label = html.unescape("".join(re.findall(r'<[wm]:t(?:\s[^>]*)?>(.*?)</[wm]:t>', p)))
                 title = heading_numbers.PREFIX.sub("", label, count=1)
-                p, label = numbers.apply(p, new_level, label)
+                if not cfg.get("faithful") or numbers.enabled or heading_numbers.FLAG.search(p):
+                    p, label = numbers.apply(p, new_level, label)
                 page_headings[s] = (new_level, title, label, mode)
                 fields.heading(p, label)
                 if chapter_captions and new_level == 1:
@@ -955,7 +966,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
             if cap_f_id:
                 p = set_pstyle(p, cap_f_id)
             p = pagination(p, keep_next=False)
-            p = add_jc_center(p) if cfg.get("center_figures", True) else p
+            p = add_jc_center(p) if not cfg.get("faithful") and cfg.get("center_figures", True) else p
             p = fields.caption(p, idx, True)
             layout["captions"].append(para_text(p))
             if layout.get("figure_sizes"):
@@ -1051,7 +1062,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
                 p = set_pstyle(p, body_id)
             if "<w:numPr>" not in p:
                 p = fields.equation(p, body_width, layout, math_width, book.font_twips.get(body_id, 240))
-            if "<w:numPr>" in p:
+            if "<w:numPr>" in p and (not cfg.get("faithful") or cfg.get("list_hanging_twips") is not None):
                 num = re.search(r'<w:numId w:val="([^"]*)"', p)
                 lvl = re.search(r'<w:ilvl w:val="([^"]*)"', p)
                 left, hang, bullet = indents.get(num.group(1) if num else "", {}) \
@@ -1067,6 +1078,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
                 else:
                     hang = int(cfg["list_hanging_twips"] or hang)
                     p = set_ind(p, f'<w:ind w:left="{left}" w:hanging="{hang}" />')
+            if "<w:numPr>" in p:
                 stats["lists"] += 1
             stats["body"] += 1
             out_blocks.append((s, e, "p", p))
@@ -1077,7 +1089,8 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
     # 依据（可能被换过序的）块序列重建 body
     style_ids = [heading_ids.get(i) or book.sid(f"heading {i}") for i in (1, 2, 3)]
     numbers.write(parts, style_ids)
-    heading_numbers.heading_spacing(parts, style_ids[0])
+    if not cfg.get("faithful"):
+        heading_numbers.heading_spacing(parts, style_ids[0])
     word_lists.ordinary(parts, ordinary_ids, bullet_em)
     fields.lists(parts, out_blocks)
     if stats["figure_captions"] or stats["table_captions"] or layout.get("equations"):
@@ -1089,7 +1102,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
     for table in layout["tables"]:
         table["caption"] = layout.get("table_labels", {}).get(table["number"])
     resolved = [(s, e, kind, fields.links(xml)) for s, e, kind, xml in out_blocks]
-    new_body = page_breaks.apply(resolved, body, page_headings, toc, toc_after,
+    new_body = page_breaks.apply(resolved, body, page_headings, "" if has_cover else toc, -1 if has_cover else toc_after,
                                  cfg.get("pagination", page_breaks.DEFAULTS), layout)
     if layout.get("review_requested"):
         # Retain boundary text only. A PDF page number cannot be inferred from a
@@ -1103,6 +1116,9 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
     stats.update(sequence_fields=fields.seq_count, reference_fields=fields.refs,
                  numbered_bibliography=len(fields.bibliographies))
 
+    if has_cover:
+        new_body = cover.prefix(parts, layout, toc) + new_body
+        stats["sections"] += 1 + bool(toc)
     parts["word/document.xml"] = (doc[:body_s] + new_body + sect + doc[sect_end:]).encode("utf-8")
 
     path_out.parent.mkdir(parents=True, exist_ok=True)

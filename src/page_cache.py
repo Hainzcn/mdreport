@@ -358,6 +358,21 @@ def render_source(result, work):
             return f'<w:hyperlink w:anchor="{name}">{m[3]}</w:hyperlink>'
         return m[3]
 
+    if result.layout.get("cache_from_pdf") and result.layout.get("body_page_start") is not None:
+        # The exported destination marks the physical first body page even
+        # with a multi-page TOC or several pages before the first heading.
+        boundary = 1 + bool(result.layout.get("toc"))
+        fragments = xml.split("</w:sectPr>", boundary)
+        if len(fragments) == boundary + 1:
+            name = "mdrBodyStart"
+            while f'w:name="{name}"' in xml:
+                name += "A"
+            ident = max(map(int, re.findall(r'<w:bookmarkStart\b[^>]*w:id="(\d+)"', xml)), default=0) + 1
+            mark = f'<w:bookmarkStart w:id="{ident}" w:name="{name}"/><w:bookmarkEnd w:id="{ident}"/>'
+            fragments[-1] = re.sub(r'(<w:p\b[^>]*>\s*(?:<w:pPr>.*?</w:pPr>)?)',
+                                   lambda m: m[0]+mark, fragments[-1], count=1, flags=re.S)
+            xml = "</w:sectPr>".join(fragments)
+            result.layout["body_destination"] = name
     copy = work / "input" / docx.name
     copy.parent.mkdir()
     _write(docx, copy, wf.FIELD.sub(replace, xml))
@@ -387,6 +402,13 @@ def from_pdf(result, pdf):
                 continue
             for entry, item in zip(headings, rendered):
                 pages.setdefault(entry[2], item[2])
+        start = result.layout.get("body_page_start")
+        if start is not None:
+            page = destinations.get(result.layout.get("body_destination"), {}).get("page")
+            if not isinstance(page, int) or not 0 <= page < len(pdf):
+                raise ValueError("无法定位正文起始页，未写入推测的目录页码。")
+            first = page + 1
+            pages = {k: n-first+start if n >= first else n for k,n in pages.items()}
         _fill(result.docx, result, pages, "LibreOffice")
     except (KeyError, OSError, ValueError, zipfile.BadZipFile) as exc:
         result.trace["page_cache_error"] = str(exc)

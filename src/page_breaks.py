@@ -69,6 +69,8 @@ def apply(blocks, body, headings, toc, toc_after, options, layout):
         if COMMAND in gap:
             causes.append("manual")
         result.append(gap.replace(COMMAND, ""))
+        if kind == "consumed":
+            continue
         if kind == "section":
             boundary = "section"
             result.append(xml)

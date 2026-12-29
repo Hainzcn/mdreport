@@ -44,7 +44,29 @@ def _filter_xml(data, keep):
     return root.toxml(encoding="utf-8")
 
 
-def _extract(z):
+def _page_fields(data):
+    """Rebuild only numeric fields. Never copy text, field results or instructions."""
+    root = minidom.parseString(data).documentElement
+    codes = [n.getAttributeNS(W, "instr") for n in root.getElementsByTagNameNS(W, "fldSimple")]
+    codes += ["".join(t.data for t in n.childNodes if t.nodeType == t.TEXT_NODE)
+              for n in root.getElementsByTagNameNS(W, "instrText")]
+    fields = []
+    for code in codes:
+        match = re.match(r"\s*(PAGE|NUMPAGES|SECTIONPAGES)\b", code, re.I)
+        if match:
+            fields.append(f'<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+                          f'<w:r><w:instrText> {match[1].upper()} </w:instrText></w:r>'
+                          '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+                          '<w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>')
+    if not fields:
+        return None
+    sep = '<w:r><w:t xml:space="preserve"> / </w:t></w:r>'
+    tag = root.localName
+    return (f'<w:{tag} xmlns:w="{W}"><w:p><w:pPr><w:jc w:val="center"/></w:pPr>'
+            + sep.join(fields) + f'</w:p></w:{tag}>').encode()
+
+
+def _extract(z, private=False):
     # Keep the namespace declarations, but discard all source content, revisions,
     # notes, metadata, macros, attachments and unrelated relationships.
     doc = minidom.parseString(z.read("word/document.xml"))
@@ -52,6 +74,9 @@ def _extract(z):
     if not bodies:
         raise ValueError("样板缺少 Word 正文结构。")
     body = bodies[0]
+    for child in list(doc.documentElement.childNodes):
+        if child is not body:
+            doc.documentElement.removeChild(child)
     sections = [n for n in body.childNodes if n.localName == "sectPr"]
     if sections:
         sect = sections[-1]
@@ -73,6 +98,17 @@ def _extract(z):
     refs = {n.getAttributeNS(R, "id") for n in sect.childNodes
             if n.localName in ("headerReference", "footerReference")}
     parts = {k: z.read(k) for k in z.namelist() if KEEP.fullmatch(k)}
+    if private:
+        # Style/numbering revisions can carry an author even with no body.
+        for key in ("word/styles.xml", "word/numbering.xml"):
+            if key not in parts:
+                continue
+            data = minidom.parseString(parts[key])
+            for node in list(data.getElementsByTagNameNS(W, "*")):
+                if node.localName.endswith("Change") or node.localName in (
+                        "ins", "del", "moveFrom", "moveTo", "numberingChange", "numPicBullet", "lvlPicBulletId"):
+                    node.parentNode.removeChild(node)
+            parts[key] = data.toxml(encoding="utf-8")
     # Preserving compatibility mode avoids the legacy half-cell table offset.
     if "word/settings.xml" in z.namelist():
         parts["word/settings.xml"] = _filter_xml(z.read("word/settings.xml"), lambda n:
@@ -89,8 +125,10 @@ def _extract(z):
         if rid in refs and HEADER.fullmatch(target) and target in z.namelist():
             data = z.read(target)
             if _simple_header(data):
-                parts[target] = data
-                retained.add(rid)
+                data = _page_fields(data) if private else data
+                if data:
+                    parts[target] = data
+                    retained.add(rid)
         return target in parts
 
     rel = "word/_rels/document.xml.rels"
@@ -148,13 +186,44 @@ def _supplement(styles, base):
     return doc.toxml(encoding="utf-8"), len(added)
 
 
-def build(src: Path, dst: Path, fallback=None) -> dict:
+def _numbering_ids(parts):
+    """Pandoc regenerates the range starting at abstract 990 / instance 1000."""
+    if "word/numbering.xml" not in parts:
+        return
+    numbers = minidom.parseString(parts["word/numbering.xml"])
+    styles = minidom.parseString(parts["word/styles.xml"])
+    for tag, attr, limit in (("abstractNum", "abstractNumId", 990), ("num", "numId", 1000)):
+        nodes = list(numbers.getElementsByTagNameNS(W, tag))
+        used = {node.getAttributeNS(W, attr) for node in nodes}
+        free = iter(str(i) for i in range(1, limit) if str(i) not in used)
+        changed = {}
+        for node in nodes:
+            old = node.getAttributeNS(W, attr)
+            if old.isdigit() and int(old) >= limit:
+                target = next(free, None)
+                if not target:
+                    raise ValueError("样板编号定义过多，请先清理未使用的列表。")
+                changed[old] = target
+                node.setAttributeNS(W, "w:"+attr, target)
+        for doc in (numbers, styles):
+            for node in doc.getElementsByTagNameNS(W, attr):
+                old = node.getAttributeNS(W, "val")
+                if old in changed:
+                    node.setAttributeNS(W, "w:val", changed[old])
+    for doc, key in ((numbers, "word/numbering.xml"), (styles, "word/styles.xml")):
+        doc.documentElement.setAttribute("xmlns:w", W)
+        parts[key] = doc.toxml(encoding="utf-8")
+
+
+def build(src: Path, dst: Path, fallback=None, *, private=False, faithful=False) -> dict:
     src, dst = Path(src), Path(dst)
     if src.resolve() == dst.resolve():
         raise ValueError("样板与参考文档路径必须不同")
     with zipfile.ZipFile(src) as z:
         media = [n for n in z.namelist() if n.startswith("word/media/")]
-        parts = _extract(z)
+        parts = _extract(z, private)
+    if faithful:
+        _numbering_ids(parts)
     added = 0
     if fallback:
         with zipfile.ZipFile(fallback) as z:
@@ -163,7 +232,8 @@ def build(src: Path, dst: Path, fallback=None) -> dict:
     # 首行缩进补一个 twips 回退值：Word 认 firstLineChars，LibreOffice 只认 firstLine，
     #    两者都写，导 PDF 时才不会丢缩进。
     styles_key = "word/styles.xml"
-    if styles_key in parts:
+    patched_indent = 0
+    if not faithful and styles_key in parts:
         sx = parts[styles_key].decode("utf-8")
         fixed = [0]
 
@@ -192,7 +262,7 @@ def build(src: Path, dst: Path, fallback=None) -> dict:
             z.writestr(n, data)
 
     return {
-        "parts": len(parts),
+        "parts": len(parts), "page_fields_only": private,
         "removed_media": len(media),
         "styles_added": added,
         "size_kb": round(dst.stat().st_size / 1024, 1),

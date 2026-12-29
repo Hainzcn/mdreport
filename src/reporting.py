@@ -95,6 +95,10 @@ class Result:
                     summary=self.summary(), diagnostics=self.diagnostics)
         if self.layout.get("project_config"):
             data["project_config"] = self.layout["project_config"]
+        if self.layout.get("selection"):
+            data["profile"] = self.layout["selection"]
+        if self.layout.get("cover_summary"):
+            data["cover"] = self.layout["cover_summary"]
         if self.source:
             data["source"] = self.source
         if "mermaid" in self.trace:
@@ -136,6 +140,10 @@ class Result:
                   "图片 {images} 张　表题 {captions} 个".format(**self.source))
         if self.layout.get("project_config"):
             print("项目配置：", self.layout["project_config"])
+        if self.layout.get("selection"):
+            print("模板", self.layout["selection"]["scope"], self.layout["selection"]["name"], self.layout["selection"]["path"])
+        if self.docx and self.command == "cover":
+            print("DOCX", self.docx)
         if self.docx and self.command == "build":
             if not agent:
                 print("DOCX 结构检查通过，数学对象 {equations}，绘图 {figures}，表格 {tables}".format(**self.counts))
@@ -157,7 +165,7 @@ class Result:
             summary.append(f"page_cache: {self.cache.get('renderer', 'uncached')} {self.cache['count']}")
         if summary:
             print(" | ".join(summary))
-        if self.docx and self.command == "build":
+        if self.docx and self.command in ("build", "cover"):
             state = self.review["status"]
             note = "待查看" if state in ("ready", "warnings") else "未执行页面视觉复核"
             if self.review.get("reused_pages") and not self.review.get("pending_pages"):

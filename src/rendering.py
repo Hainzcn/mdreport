@@ -11,8 +11,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
 
 if __package__:
-    from . import page_cache
+    from . import cover, page_cache
 else:
+    import cover
     import page_cache
 
 
@@ -96,6 +97,13 @@ def _inspect(result, pdf, page_review, requested):
     try:
         with page_review.pymupdf.open(str(pdf)) as doc:
             result.pages = len(doc)
+            if result.layout.get("cover_rows"):
+                findings = cover.inspect_pdf(doc, result.layout)
+                if reviewing:
+                    result.layout["cover_findings"] = findings
+                else:
+                    for finding in findings:
+                        result.issue(**finding)
             page_cache.from_pdf(result, doc)
             if not reviewing:
                 return

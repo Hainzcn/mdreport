@@ -1,0 +1,56 @@
+name: 大学课程设计
+page:
+  size: A4
+  header: false
+  footer: false
+  page_number: false
+
+blocks:
+  - type: title
+    key: institution
+    default: 示例大学
+    font: 宋体
+    size_pt: 36
+    bold: true
+    character_spacing_pt: 18
+    align: center
+    space_before_cm: 3.1
+
+  - type: title
+    key: report_type
+    default: 课程设计报告
+    font: 楷体
+    size_pt: 32
+    align: center
+    space_before_cm: 1.8
+
+  - type: field
+    key: project_title
+    label: "课题名称："
+    required: true
+    font: 宋体
+    size_pt: 16
+    label_bold: true
+    value_width_cm: 10.6
+    underline: true
+    align: center
+    space_before_cm: 2.5
+
+  - type: field_group
+    font: 宋体
+    size_pt: 14
+    line_height_pt: 32
+    space_before_cm: 4.0
+    layout:
+      method: tab_stops
+      align: center
+      label_width_cm: 2.5
+      value_width_cm: 7.5
+      value_align: center
+      underline: true
+    fields:
+      - {key: college, label: 学院}
+      - {key: major, label: 专业}
+      - {key: class, label: 班级}
+      - {key: student_id, label: 学号, required: true}
+      - {key: author, label: 姓名, required: true}

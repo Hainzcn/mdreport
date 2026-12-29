@@ -20,12 +20,13 @@ def package():
     for item in [source / "SKILL.md", source / "agents/openai.yaml", source / "assets/examples/config.yaml",
                  source / "licenses/Humanizer-zh.txt", source / "licenses/Mermaid.txt", *source.glob("references/*.md")]:
         files[item.relative_to(source)] = item
-    for script in ("mdreport.py", "docxpost.py", "diagrams.py", "vendor/mermaid.mjs", "build_reference.py", "reporting.py", "history.py",
+    for script in ("mdreport.py", "cover.py", "style_analysis.py", "docxpost.py", "diagrams.py", "vendor/mermaid.mjs", "build_reference.py", "reporting.py", "history.py",
                    "transactions.py", "optimization.py", "table_review.py", "environment.py", "rendering.py",
                    "page_review.py", "page_breaks.py", "review_config.py", "pagination.py", "profiles.py",
                    "publishing.py", "references.lua", "heading_numbers.py",
                    "source_checks.py", "markdown_checks.py", "word_fields.py", "page_cache.py", "word_lists.py", "numeric.csl"):
         files[Path("scripts") / script] = SRC / script
+    files[Path("assets/covers/course.yaml")] = source / "assets/covers/course.yaml"
     files[Path("assets/profiles/academic.yaml")] = SRC / "profiles/academic.yaml"
     files[Path("assets/templates/academic.docx")] = SRC / "templates/academic.docx"
     for name, src in files.items():

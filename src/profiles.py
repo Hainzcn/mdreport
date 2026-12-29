@@ -1,5 +1,6 @@
-"""Resolve bundled and project profiles, inspect a sample and save a confirmed mapping."""
+"""Resolve bundled, personal and project profiles, inspect a sample and save a confirmed mapping."""
 import json
+import os
 import re
 import tempfile
 import unicodedata
@@ -8,10 +9,10 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 if __package__:
-    from . import build_reference
+    from . import build_reference, style_analysis
     from .reporting import BuildError
 else:
-    import build_reference
+    import build_reference, style_analysis
     from reporting import BuildError
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -39,17 +40,49 @@ def project_dir(root):
     return Path(root).resolve() / ".mdreport" / "profiles"
 
 
+def user_dir():
+    return Path.home() / ".mdreport" / "profiles"
+
+
+def named(value):
+    scope, sep, name = value.partition(":")
+    if not sep:
+        name, scope = scope, ""
+    elif not scope:
+        raise BuildError("E204", "请在冒号前填写 project 或 user。")
+    if scope not in ("", "project", "user") or not re.fullmatch(r"[\w-]{1,64}", name):
+        raise BuildError("E204", "请使用有效的预设名，可加 project: 或 user: 前缀。")
+    return scope, name
+
+
+def describe(path, root):
+    path = Path(path).resolve()
+    for name, item in BUNDLED.items():
+        if path == item.resolve():
+            return dict(scope="builtin", name=name, path=str(path))
+    if path.name == "profile.yaml":
+        for scope, folder in (("user", user_dir()), ("project", project_dir(root))):
+            if path.parent.parent == folder.resolve():
+                return dict(scope=scope, name=path.parent.name, path=str(path))
+    return dict(scope="file", name=path.stem, path=str(path))
+
+
 def available(root):
     paths = dict(BUNDLED)
     for path in sorted(project_dir(root).glob("*/profile.yaml")):
         if path.is_file() and not path.parent.name.startswith("."):
             paths.setdefault(path.parent.name, path)
+    for path in sorted(user_dir().glob("*/profile.yaml")):
+        if path.is_file() and not path.parent.name.startswith("."):
+            name = path.parent.name
+            paths["user:" + name if name in paths else name] = path
     return paths
 
 
 def suggestions(md, root):
     """Only advertise conventionally named profiles. Never load unselected YAML."""
-    names = [name for name in available(root) if name not in BUNDLED]
+    folder = project_dir(root)
+    names = [name for name, path in available(root).items() if name not in BUNDLED and path.parent.parent == folder]
     for path in sorted(md.parent.iterdir()):
         if (path.name.casefold() != "mdreport.yaml" and path.suffix.lower() in (".yaml", ".yml") and path.is_file()
                 and (path.stem.casefold() == md.stem.casefold()
@@ -63,12 +96,46 @@ def resolve(value, root):
         return value
     if value in BUNDLED:
         return BUNDLED[value]
-    path = Path(value)
-    if path.suffix or path.name != value or path.is_file():
-        return path
-    if not re.fullmatch(r"[\w-]+", value):
-        raise BuildError("E204", "请指定模板名称或 YAML 路径。")
-    return project_dir(root) / value / "profile.yaml"
+    if not value.startswith(("project:", "user:")) and Path(value).suffix.lower() in (".yaml", ".yml"):
+        return Path(value)
+    scope, name = named(value)
+    local = project_dir(root) / name / "profile.yaml"
+    personal = user_dir() / name / "profile.yaml"
+    if scope == "user" or (not scope and not local.exists() and personal.is_file()):
+        return personal
+    return local
+
+
+def set_default(name, config, previous):
+    import yaml
+    if name not in BUNDLED and named(name)[0] != "user":
+        raise BuildError("E204", "默认模板请指定内置名或 user:名称。")
+    updated = dict(previous, default_profile=name)
+    text = yaml.safe_dump(updated, allow_unicode=True, sort_keys=False)
+    if config.is_file():
+        # Keep comments, quoting and line endings in ordinary block mappings.
+        original = config.read_bytes().decode("utf8")
+        mapping = yaml.compose(original, Loader=yaml.SafeLoader)
+        if not mapping.flow_style:
+            field = next((v for k, v in mapping.value if k.value == "default_profile"), None)
+            quoted = json.dumps(name, ensure_ascii=False)
+            if field:
+                candidate = original[:field.start_mark.index] + quoted + original[field.end_mark.index:]
+            else:
+                pos = mapping.start_mark.index
+                newline = "\r\n" if "\r\n" in original else "\n"
+                indent = " " * mapping.start_mark.column
+                candidate = original[:pos] + "default_profile: " + quoted + newline + indent + original[pos:]
+            try:
+                if yaml.safe_load(candidate) == updated:
+                    text = candidate
+            except yaml.YAMLError:
+                pass
+    config.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=config.parent) as tmp:
+        draft = Path(tmp) / "config.yaml"
+        draft.write_bytes(text.encode("utf8"))
+        os.replace(draft, config)
 
 
 def _key(text):
@@ -81,15 +148,19 @@ def inspect_sample(path, overrides=()):
         doc = ET.fromstring(z.read("word/document.xml"))
         sections = doc.findall(".//" + W + "sectPr")
         notes = build_reference.notes(z, len(sections))
+    counts = style_analysis.usage(doc, styles, notes)
+    effective = style_analysis.formats(styles, notes)
+    diagnostics = []
     inventory = []
     for s in styles.findall(W + "style"):
         name = s.find(W + "name")
         if name is None or not name.get(W + "val") or not s.get(W + "styleId"):
             continue
-        level = s.find(W + "pPr/" + W + "outlineLvl")
+        sid = s.get(W + "styleId")
         inventory.append(dict(name=name.get(W + "val"), id=s.get(W + "styleId"),
                               type=s.get(W + "type", "paragraph"),
-                              outline=level.get(W + "val") if level is not None else None))
+                              outline=effective[sid].get("outlineLvl"), usage=dict(counts[sid]),
+                              effective=effective[sid]))
     if not any(s["type"] == "paragraph" for s in inventory):
         raise BuildError("E204", "样板没有可用的段落样式，请选择带命名样式的 DOCX。")
     custom = {}
@@ -103,34 +174,52 @@ def inspect_sample(path, overrides=()):
         kind = "table" if role == "table" else "paragraph"
         choices = [s for s in inventory if s["type"] == kind]
         keys = {_key(s["name"]): s for s in choices}
+        pool = [keys[_key(n)] for n in names if _key(n) in keys]
+        category = {"table": "tables", "figure_caption": role, "table_caption": role}.get(role, "body")
+        if role.startswith("heading"):
+            pool.extend(s for s in choices if s["outline"] == str(int(role[-1]) - 1) and s not in pool)
+        elif role == "body":
+            pool.extend(s for s in choices if s not in pool and s["usage"].get("body")
+                        and re.search("正文|body", s["name"], re.I) and s["outline"] is None)
+        pool.sort(key=lambda s: -s["usage"].get(category, 0))
         if role in custom:
             style = keys.get(_key(custom[role]))
             if not style:
                 raise BuildError("E204", f"未找到 {kind} 样式 {custom[role]}，请用 styles --json 核对。")
             reason = "manual"
         else:
-            style = next((keys[_key(n)] for n in names if _key(n) in keys), None)
+            style = pool[0] if pool else None
             reason = "name"
-            if not style and role.startswith("heading"):
-                matches = [s for s in choices if s["outline"] == str(int(role[-1]) - 1)]
-                if len(matches) == 1:
-                    style, reason = matches[0], "outline"
+            if style and _key(style["name"]) not in map(_key, names):
+                reason = "outline" if role.startswith("heading") else "usage"
+            if len(pool) > 1 and pool[0]["usage"].get(category):
+                reason = "usage"
+            if (role == "body" or role.startswith("heading")) and len(pool) > 1 and (
+                    pool[1]["usage"].get(category) or reason == "outline"):
+                diagnostics.append(dict(code="W501", role=role, message=f"{role} 有多个候选，请核对引用次数或用 --map 指定。"))
         mapping[role] = dict(name=style["name"] if style else names[0],
-                             id=style["id"] if style else None, match=reason if style else "fallback")
+                             id=style["id"] if style else None, match=reason if style else "fallback",
+                             candidates=pool, effective=style["effective"] if style else {})
+        if not style:
+            mapping[role]["fallback"] = "default"
     if any(item["match"] == "fallback" for item in mapping.values()):
         notes.append("未匹配项将从默认模板补充标准样式。请核对或用 --map 指定已有样式。")
-    return dict(sample=str(path.resolve()), mapping=mapping, notes=notes, styles=inventory)
+    styles = [{k: v for k, v in item.items() if k != "effective"} for item in inventory]
+    return dict(sample=str(path.resolve()), mapping=mapping, notes=notes, styles=styles, diagnostics=diagnostics)
 
 
-def import_sample(sample, root, name, overrides, confirm, default_config, validate):
+def import_sample(sample, root, name, overrides, confirm, default_config, validate,
+                  *, trial, scope="project", mode="faithful", extract_cover=False):
     if not name or not re.fullmatch(r"[\w-]{1,64}", name) or name.casefold() in BUNDLED:
         raise BuildError("E204", "请用 --name 指定新的模板名（1～64 个字母、数字、汉字、下划线或短横线）。")
-    dest = project_dir(root) / name
+    dest = (user_dir() if scope == "user" else project_dir(root)) / name
     info = inspect_sample(sample, overrides)
     info.update(name=name, profile=str(dest / "profile.yaml"), saved=False)
-    if not confirm:
-        return info
-    if dest.exists():
+    info.update(scope=scope, mode=mode)
+    if scope == "user":
+        info["notes"] = [n for n in info["notes"] if not n.startswith("保留最后一节")]
+        info["notes"].append("用户预设清除页眉页脚文字，仅重建安全页码域。")
+    if confirm and (dest.exists() or dest.is_symlink()):
         raise BuildError("E204", f"模板已存在，请复用 --profile {name} 或换一个新名称。")
     import yaml
     cfg = {k: dict(v) if isinstance(v, dict) else v for k, v in default_config.items()}
@@ -140,30 +229,59 @@ def import_sample(sample, root, name, overrides, confirm, default_config, valida
     for role, item in info["mapping"].items():
         cfg["styles"][role] = item["name"]
     cfg["table"]["cell_style"] = cfg["styles"]["body"]
+    if mode == "faithful":
+        cfg["mode"] = mode
+        cfg["numbering"]["enabled"] = False
+        cfg["styles"].pop("info_line_pattern", None)
+        cfg["table"] = {"borders": "style", "cell_indent_zero": False, "header_bold": False}
+        cfg["code"] = {"highlight": False}
+        if not any(info["mapping"][f"heading{i}"]["effective"].get("numId") for i in range(1, 4)):
+            info["notes"].append("未检测到标题样式绑定的编号，忠实模式不额外编号。")
     # Publish both files together after validating the stripped copy.
-    dest.parent.mkdir(exist_ok=True, parents=True)
-    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+    if confirm:
+        dest.parent.mkdir(exist_ok=True, parents=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent if confirm else None) as tmp:
         folder = Path(tmp) / "profile"
         ref = folder / "reference.docx"
-        info["extracted"] = build_reference.build(sample, ref, fallback=fallback)
+        info["extracted"] = build_reference.build(sample, ref, fallback=fallback, private=scope == "user",
+                                                  faithful=mode == "faithful")
         validate(ref)
         (folder / "profile.yaml").write_text(yaml.safe_dump(
             cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        folder.rename(dest)
-    info["saved"] = True
+        if extract_cover:
+            if __package__:
+                from . import cover
+            else:
+                import cover
+            info["cover"] = cover.extract(sample, folder)
+        info["trial"] = trial(folder, info["mapping"])
+        if "cover" in info and info["cover"]["status"] == "extracted":
+            info["cover"]["preview"] = "cover-preview.docx" if confirm else None
+        if info["trial"]["differences"]:
+            info["diagnostics"].append(dict(code="W502", message="试排有效格式存在差异，请查看 trial.differences。"))
+        if confirm:
+            folder.rename(dest)
+            info["saved"] = True
     return info
 
 
 def show(command, data, as_json):
     if as_json:
         print(json.dumps(dict(command=command, status="ok", **data), ensure_ascii=False, default=str))
+    elif command == "set-default":
+        print("默认模板已更新", data["default_profile"], data["config"])
     elif command == "profiles":
+        print("当前模板", data["selected"]["scope"], data["selected"]["name"], data["selected"]["path"])
         for name, path in data["profiles"].items():
             print(f"{name}  {path}")
     else:
         print(data["sample"])
         for role, item in data["mapping"].items():
             print(f"  {role:16}  {item['name']}  ({item['match']})")
+        for issue in data["diagnostics"]:
+            print(issue["code"], issue["message"])
+        if "cover" in data:
+            print("封面", data["cover"])
         for note in data["notes"]:
             print(note)
         if "saved" in data:
