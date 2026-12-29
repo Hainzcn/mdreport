@@ -710,7 +710,7 @@ def inspect_pages(doc, layout):
     layout["whitespace_exemptions"] = {str(n): r["skip"] for n, r in enumerate(rows, 1) if r["skip"]}
     issues.extend(_formula_pages(layout, formula_pages))
     issues.extend(_table_evidence(layout, table_pages))
-    issues.extend(table_review.inspect(layout, table_pages, settings.get("table", review_config.DEFAULTS["table"]), _key))
+    issues.extend(table_review.inspect(layout, table_pages, settings.get("table", review_config.DEFAULTS["table"]), _key, doc))
     layout["quality_issues"] = [{k: d[k] for k in ("code", "page", "table", "row", "column", "label", "edge", "kind")
                                  if k in d} for d in issues]
     visible = []

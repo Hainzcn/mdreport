@@ -533,7 +533,9 @@ def process_table(tbl: str, book: StyleBook, cfg: dict, stats: dict, layout) -> 
     layout.setdefault("tables", []).append(dict(number=number, widths=measured.copy(), line=first,
         rows=[[visible_text(c) for c in row] for row in raw_cells], merged=merged,
         cells=[[dict(segments=[visible_text(t) for t in re.split(r"<w:br\b[^>]*/>|</w:p>", c) if visible_text(t)],
-                     formula="<m:oMath" in c, merge=re.findall(r'<w:(?:gridSpan|[vh]Merge)\b[^>]*>', c))
+                     formula="<m:oMath" in c,
+                     stacked_math=bool(re.search(r"<m:(?:f|eqArr|m|nary|limLow|limUpp|groupChr|oMathPara)\b", c)),
+                     merge=re.findall(r'<w:(?:gridSpan|[vh]Merge)\b[^>]*>', c))
                 for c in row] for row in raw_cells]))
 
     # A row with more text than a page must be allowed to split. A short

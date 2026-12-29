@@ -216,7 +216,7 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 - **题目试排** 可用 `python src/mdreport.py build report.md --fit-title --agent`。额外调用一次所选渲染引擎 并用 PyMuPDF 检测孤字，按半磅调整，最多缩小 2 磅。显式字号和手动换行优先。自动开启最终预览，仍有孤字时保留 W311。试排失败时保留原字号并提示 W407。
 - **配置建议** W311 可测得字号时、W312 受可放宽的配置上限限制时，输出可合并的 `suggested_yaml` 片段。I117 列出项目模板、同名 YAML 和以 profile 或 mdreport 为独立后缀的配置候选。传入 `--profile` 后不再推荐。
 - **W311** 提示题目末行孤立的汉字，排除显式换行。可在继承 `default` 的项目配置里设置 `styles.title_size_pt: 20`，允许半磅值。省略时保留模板字号。
-- **W321 / W322** 按 Word 表格渲染后的自然折行判级。任一格两行建议精简。任一格至少三行或同表至少三格折行，须查看独立高清图，按权限精简和复核。行列从 1 开始，含表头。两行黄框，三行及以上红框。主动断行按最长一段计算。见 `review.table_review` 的测量覆盖率和未知原因。合并格、复杂公式或文本无法对应时请人工核对。
+- **W321 / W322** 按 Word 表格渲染后的自然折行判级。任一格两行建议精简。任一格至少三行或同表至少三格折行，须查看独立高清图，按权限精简和复核。行列从 1 开始，含表头。两行黄框，三行及以上红框。主动断行按最长一段计算。相邻单元格在 PDF 中被拼接时，结合字形坐标、列界和原文拆分。行内公式随正文统计，堆叠公式和行界不清的多行内容保留人工核对。见 `review.table_review` 的测量覆盖率和未知原因。合并格、复杂公式或文本无法对应时请人工核对。
 - **W312** 提示图片受限，提供图号、源行、请求和实际宽度以及限制来源。`figure.landscape_max_width_cm` 和 `figure.portrait_max_width_cm` 分别覆盖横向节与纵向节的上限，默认沿用 `figure.max_width_cm`。
 - **W116** 表示有引用键但未指定文献库。检查同目录的 BibTeX、CSL JSON 匹配数量和 CSL 候选，按需指定 `--bibliography` 和 `--csl`。不会自动选取或加载候选文件用于排版。
 - 同页可有多条诊断。`review.flagged_pages` 列出红底页码，`review.details[].codes` 给出高清页对应的编号。自定义页框、特别浅的内容、多栏、分节或 PDF 文字无法提取时可能误报或漏报。

@@ -6,24 +6,81 @@ from itertools import accumulate, islice
 import pymupdf
 
 
-def _columns(pages, widths, key):
+def _split_joined(page, box, body, bounds, text, expected, key):
+    """Recover whole adjacent cells only when text and physical columns agree."""
+    clip = box * page.derotation_matrix + (-1, -1, 1, 1)
+    flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    # Chinese text can lack a space between the two cells. Use real glyph boxes.
+    areas = defaultdict(pymupdf.Rect)
+    values = defaultdict(str)
+    for block in page.get_text("rawdict", clip=clip, flags=flags)["blocks"]:
+        for line in block.get("lines", []):
+            for span in line["spans"]:
+                for char in span["chars"]:
+                    if not key(char["c"]):
+                        continue
+                    rect = pymupdf.Rect(char["bbox"]) * page.rotation_matrix
+                    col = bisect_right(bounds, (rect.x0+rect.x1)/2-body.x0)
+                    if col >= len(bounds):
+                        return
+                    areas[col] |= rect
+                    values[col] += char["c"]
+    cols = sorted(areas)
+    for col in cols:
+        left = body.x0 + (bounds[col-1] if col else 0)
+        if areas[col].x0 < left-1 or areas[col].x1 > body.x0+bounds[col]+1:
+            return
+    if len(cols) < 2 or key("".join(values[j] for j in cols)) != text:
+        return
+    if any(areas[b].x0-areas[a].x1 < 2 for a, b in zip(cols, cols[1:])):
+        return
+    if any(all(row[j] == key(values[j]) for j in cols) for row in expected):
+        return [(areas[j], key(values[j])) for j in cols]
+
+
+def _fragments(doc, page, body, lines, bounds, prefixes, key):
+    for box, raw in lines:
+        text = key(raw)
+        if not text:
+            continue
+        first = bisect_right(bounds, box.x0-body.x0)
+        last = bisect_right(bounds, box.x1-body.x0)
+        if doc is not None and first < last < len(bounds):
+            expected = [r for r in prefixes.get((first, text[0]), ())
+                        if r[last] and "".join(r[first:last+1]) == text]
+            if expected:
+                pieces = _split_joined(doc[page-1], box, body, bounds, text, expected, key)
+                if pieces:
+                    yield from pieces
+                    continue
+        yield box, text
+
+
+def _columns(pages, widths, key, rows, doc):
     bounds = list(accumulate(w / 20 for w in widths))
     columns = defaultdict(list)
+    # Avoid a second PDF extraction for prose and ordinary single-column lines.
+    prefixes = defaultdict(list)
+    for row in rows:
+        values = list(map(key, row))
+        for j, value in enumerate(values[:-1]):
+            if value:
+                prefixes[j, value[0]].append(values)
     for page, (body, lines) in pages.items():
         if bounds[-1] > body.width + 5:
             continue
-        for box, text in lines:
+        for box, text in _fragments(doc, page, body, lines, bounds, prefixes, key):
             j = bisect_right(bounds, (box.x0+box.x1)/2-body.x0)
             if (j == len(bounds) or box.x0 < body.x0 + (bounds[j-1] if j else 0) - 5
-                    or box.x1 > body.x0 + bounds[j]+5 or not key(text)):
+                    or box.x1 > body.x0 + bounds[j]+5):
                 continue
             col = columns[j]
             if col and col[-1][0] == page:
                 _, prev, value = col[-1]
                 if abs(prev.y1-box.y1) < max(3, prev.height*.42):
-                    col[-1] = page, prev | box, value+key(text) if prev.x0 <= box.x0 else key(text)+value
+                    col[-1] = page, prev | box, value+text if prev.x0 <= box.x0 else text+value
                     continue
-            col.append((page, box, key(text)))
+            col.append((page, box, text))
     return columns
 
 
@@ -51,6 +108,14 @@ def _matches(items, value, start, header):
 
 
 def _count(parts, meta, opts, key):
+    # A subscript run can overlap its base. Stacked objects and ambiguous
+    # baselines do not prove physical wrapping even when all text matches.
+    if meta.get("formula") and len(parts) > 1:
+        if meta.get("stacked_math", True):
+            return None
+        for (p, a, _), (q, b, _) in zip(parts, parts[1:]):
+            if p == q and b.y0 < a.y1 - min(a.height, b.height)*.2:
+                return None
     if not opts["ignore_manual_breaks"] or len(meta.get("segments", [])) <= 1:
         return len(parts)
     segments = [key(s) for s in meta["segments"]]
@@ -78,12 +143,12 @@ def _coords(box):
     return [round(v, 2) for v in box]
 
 
-def _measure(table, pages, start, opts, key):
+def _measure(table, pages, start, opts, key, doc=None):
     rows, widths = table["rows"], table["widths"]
     measured, regions, unknown = [], defaultdict(pymupdf.Rect), []
     if table.get("merged") or not widths or any(len(row) != len(widths) for row in rows):
         return measured, regions, ["合并或不规则表格，格界未确认"], start
-    columns = _columns(pages, widths, key)
+    columns = _columns(pages, widths, key, rows, doc)
     caption = key(table.get("caption") or "")
     caps = [(p, b) for p, (_, lines) in pages.items() for b, t in lines if caption and key(t) == caption]
     if len(caps) == 1:
@@ -132,29 +197,30 @@ def _measure(table, pages, start, opts, key):
                 boxes[p] = rect | box
                 regions[p] |= box
                 start = max(start, (p, box.y1-2))
-            if lines is None or (meta.get("formula") and lines > 1 and not meta.get("segments", [])[1:]):
+            if lines is None:
                 unknown.append(f"第 {i+1} 行第 {j+1} 列公式或主动换行待核实")
                 continue
             line = table.get("line")
             measured.append(dict(row=i+1, column=j+1, page=parts[0][0], lines=lines, total_lines=len(parts),
                 line=line+i+bool(i) if line else None,
                 boxes={str(p): _coords(b) for p, b in boxes.items()}))
-        if count < len(row):
-            unknown.append(f"第 {i+1} 行含空格或未匹配单元格")
+        for j in range(len(row)):
+            if j not in group:
+                unknown.append(f"第 {i+1} 行第 {j+1} 列为空或未匹配")
     for p, b in caps:
         if p in regions and b.y1 >= regions[p].y0-60:
             regions[p] |= b
     return measured, regions, unknown, start
 
 
-def inspect(layout, pages, opts, key):
+def inspect(layout, pages, opts, key, doc=None):
     coverage = layout["table_review"] = dict(status="measured" if opts["enabled"] else "disabled", tables=[])
     if not opts["enabled"]:
         return
     start = (1, 0)
     for table in layout.get("tables", []):
         number = table["number"]
-        measured, regions, unknown, start = _measure(table, pages, start, opts, key)
+        measured, regions, unknown, start = _measure(table, pages, start, opts, key, doc)
         table["region_pt"] = {str(p): _coords(r) for p, r in regions.items()}
         wrapped = [c for c in measured if c["lines"] >= opts["warning_lines"]]
         maximum = max((c["lines"] for c in measured), default=None)

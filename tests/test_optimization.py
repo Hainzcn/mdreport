@@ -75,6 +75,44 @@ class Gate(Workspace):
 
 @unittest.skipUnless(pymupdf,"Requires PyMuPDF")
 class TableReview(Workspace):
+    def test_joined_text_and_inline_math(self):
+        # A single PDF text run spans two Word cells, then one mixed cell wraps.
+        import pagination
+        import table_review
+        table = dict(number=1, widths=[2000, 2000, 2000],
+                     rows=[["ID", "Col2", "Col3"], ["A", "Left", "Right"],
+                           ["B", "valueH=0end", "ok"]],
+                     cells=[[{}, {}, {}], [{}, {}, {}],
+                            [{}, dict(formula=True, stacked_math=False), {}]])
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=400, height=400)
+            for x, y, value in [(55, 80, "ID"), (155, 80, "Col2"), (255, 80, "Col3"),
+                                (55, 110, "A"), (226, 110, "Left     Right"),
+                                (55, 160, "B"), (155, 140, "value"), (155, 160, "H=0"),
+                                (155, 180, "end"), (255, 160, "ok")]:
+                page.insert_text((x, y), value, fontsize=10)
+            body = pymupdf.Rect(50, 50, 350, 350)
+            lines = pagination._scan(page, body)[0]
+            self.assertTrue(any(pagination._key(t) == "LeftRight" for _, t in lines))
+            def run():
+                layout = dict(tables=[table])
+                issues = list(table_review.inspect(layout, {1: (body, lines)},
+                              review_config.DEFAULTS["table"], pagination._key, doc))
+                return layout["table_review"]["tables"][0], issues
+            stats, issues = run()
+            self.assertEqual((stats["measured_cells"], stats["unknown"]), (9, []))
+            self.assertEqual([(i["code"], i["max_lines"]) for i in issues], [("W322", 3)])
+            boxes = {c["column"]: c["boxes"]["1"] for c in stats["cells"] if c["row"] == 2}
+            self.assertLess(boxes[2][2], 250)
+            self.assertGreater(boxes[3][0], 250)
+            table["cells"][2][1]["stacked_math"] = True
+            stats, issues = run()
+            self.assertEqual((stats["measured_cells"], issues), (8, []))
+            self.assertIn("第 3 行第 2 列", stats["unknown"][0])
+            # Even with identical concatenated text, the grid must agree.
+            table["rows"][1] = ["A", "LeftR", "ight"]
+            self.assertEqual(run()[0]["measured_cells"], 5)
+
     def sample(self, rows, manual=False, fallback=False):
         table = dict(number=1,widths=[3600,3600],line=4,rows=[["ID","Value"]],cells=[[{},{}]])
         with pymupdf.open() as doc:

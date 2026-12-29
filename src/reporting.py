@@ -159,7 +159,7 @@ class Result:
             for table in coverage["tables"]:
                 if table["unknown"]:
                     print(f"表 {table['table']} 实测 {table['measured_cells']}/{table['total_cells']} 格，"
-                          f"{table['unknown'][0]}，请人工核对。")
+                          f"{'、'.join(table['unknown'][:3])}，请人工核对。")
         reused = set(self.review.get("reused_pages", ()))
         requested = set(self.trace.get("requested_pages", ()))
         if "previous_review" in self.layout and "pending_pages" in self.review:
