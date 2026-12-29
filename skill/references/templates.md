@@ -18,6 +18,24 @@ python "./scripts/mdreport.py" profiles --project "D:/项目"
 python "./scripts/mdreport.py" build "D:/项目/报告.md" --profile default
 ~~~
 
+## 项目导出设置
+
+在原稿目录放置 UTF-8 的 `mdreport.yaml`，即可让多份报告共用导出设置。以下文件名请替换为项目实际文件。所有字段都可省略。
+
+~~~yaml
+profile: AGC-profile.yaml
+bibliography: AGC-sources.json
+csl: AGC-numeric.csl
+toc: true
+toc_depth: 3
+~~~
+
+- Markdown 的 `build` 和 `check` 只查原稿目录。指定 `--project 目录` 后只查该目录。不会向上搜索。`check 报告.docx` 不加载项目设置。命令行和 JSON 中的 `project_config` 会显示已加载的路径。
+- `profile` 接受内置名、已导入的项目模板名或 YAML 路径。样式、分页、图宽和复核偏好仍放在该模板中。旧版同名文件仅定义排版模板时继续用 `--profile mdreport.yaml` 显式选择。
+- `bibliography` 可写单个路径或路径列表。`csl` 需要配套文献库。项目文件中的相对路径从文件所在目录解析。命令行的 `--bibliography` 会替换整个文献库列表，`--csl` 单独覆盖样式，两者仍相对 Markdown 解析。
+- `toc_depth` 接受 1～6，单独设置即启用目录，`toc: false` 可关闭。构建时 `--toc` 或 `--toc-depth 2` 可开启目录，`--no-toc` 可关闭。源稿检查不生成目录。
+- 跳过本次项目设置用 `--no-project-config`。配置无效时按 E201 修正。自动选用的模板须有现成的参考文档，不会自动执行额外的 Pandoc 参数或自定义读取器。确需这些功能时，检查模板及继承链后显式传入 `--profile`。
+
 ## 自动分页
 
 项目 YAML 的 `pagination` 控制报告结构。`default` 和 `academic` 默认开启 `enabled` 和 `toc_own_page`，让 `--toc` 生成的目录独立排版。普通章节自然续排。以下示例继承学术模板，并额外让题目与紧随的信息行单独放在首页，每章另起一页。

@@ -93,6 +93,8 @@ class Result:
                 issue.setdefault("suggested_fix", issue["message"].rstrip("。").rsplit("。", 1)[-1] + "。")
         data = dict(schema_version=1, command=self.command, status=status, exit_code=code,
                     summary=self.summary(), diagnostics=self.diagnostics)
+        if self.layout.get("project_config"):
+            data["project_config"] = self.layout["project_config"]
         if self.source:
             data["source"] = self.source
         if self.features:
@@ -130,6 +132,8 @@ class Result:
         elif self.source:
             print("文件：{path}　汉字 {characters} 字　标题 {headings} 个　表格 {tables} 个　"
                   "图片 {images} 张　表题 {captions} 个".format(**self.source))
+        if self.layout.get("project_config"):
+            print("项目配置：", self.layout["project_config"])
         if self.docx and self.command == "build":
             if not agent:
                 print("DOCX 结构检查通过，数学对象 {equations}，绘图 {figures}，表格 {tables}".format(**self.counts))

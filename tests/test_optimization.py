@@ -314,6 +314,21 @@ class EndToEnd(Workspace):
     def snapshot(self):
         return [p.read_bytes() for p in self.files]
 
+    def test_project_settings_are_trial_dependencies(self):
+        config = self.root / "mdreport.yaml"
+        config.write_text("profile: default\n", encoding="utf8")
+        data = self.command("build", "--review")
+        issue = next(d for d in data["diagnostics"] if d["code"] == "W320")
+        args = ("optimize", "--base-run", issue["base_run"], "--issue", issue["issue_id"], "--apply", "A")
+        before = self.snapshot()
+        config.write_text("profile: academic\n", encoding="utf8")
+        self.assertIn("mdreport.yaml", str(self.command(*args, status=1)["diagnostics"]))
+        self.assertEqual(before, self.snapshot())
+        config.write_text("profile: default\n", encoding="utf8")
+        self.command(*args)
+        self.command("optimize", "--undo")
+        self.assertEqual(before, self.snapshot())
+
     def test_switch_rollback_and_conflicts(self):
         data = self.command("build","--review")
         issue = next(d for d in data["diagnostics"] if d["code"]=="W320")

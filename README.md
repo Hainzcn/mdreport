@@ -303,7 +303,9 @@ python src/mdreport.py import-template <sample.docx> --name <name> [--project <d
 | `--json` | 所有子命令 | 标准输出只返回一个 JSON 对象。与 `--agent` 互斥 |
 | `--rebuild-ref` | `build` | 强制从 `reference.source` 重新抽取参考文档 |
 | `--profile` | build、doctor、check、styles | 模板名或配置文件，默认使用 default |
-| `--project` | 模板相关命令 | 指定查找或导入项目模板的项目根目录 |
+| `--project` | 模板相关命令、build、check | 指定查找或导入项目模板及读取 mdreport.yaml 的项目根目录 |
+| `--no-project-config` | Markdown 的 build、check | 本次跳过 mdreport.yaml |
+| `--no-toc` | build | 本次取消报告的自动目录，不能与 --toc 或 --toc-depth 同用 |
 | `--toc`、`--toc-depth` | build | 生成可跳转目录，默认三级，深度范围 1～6 |
 | `--bibliography`、`--csl` | build、check | 本地文献库和可选 CSL 样式，可重复指定文献库 |
 
@@ -364,6 +366,17 @@ build 会先执行源文件检查。缺图、标题跳级、标准管线表数�
 
 ## 配置
 
+Markdown 的 `build` 和 `check` 自动读取原稿同目录的 `mdreport.yaml`。指定 `--project` 后只查指定目录。以下示例让导出和检查共用项目模板和文献库，并在构建时生成目录。
+
+~~~yaml
+profile: AGC-profile.yaml
+bibliography: AGC-sources.json
+csl: AGC-numeric.csl
+toc: true
+~~~
+
+各项可独立省略或由命令行覆盖。文件内路径相对该文件，`bibliography` 支持路径列表，`toc_depth` 支持 1～6。用 `--no-project-config` 跳过本次加载，或用 `--no-toc` 仅关闭目录。其他模板和文献候选仍须显式选择。自动模板不会执行额外 Pandoc 参数、自定义读取器或重建参考文档。详见[项目导出设置](skill/references/templates.md#项目导出设置)。
+
 ### 调整留白与告警
 
 要让一个项目在正文页底部留白超过 45% 时告警，可保存以下 `report.yaml`。
@@ -380,7 +393,7 @@ python src/mdreport.py doctor --profile report.yaml --json
 python src/mdreport.py build report.md --profile report.yaml --review --agent
 ~~~
 
-要让个人偏好用于所有报告，可把上例的 `review` 部分保存到用户主目录的 `.mdreport/config.yaml`（Windows 为 `$HOME\.mdreport\config.yaml`），去掉 `extends`。文件可选，程序不会替你创建。环境变量 `MDREPORT_CONFIG` 可指定其他用户配置路径，设为 `off` 可跳过用户配置。用户文件仅接受 `review`，不会从项目目录自动加载模板或执行额外的 Pandoc 参数。
+要让个人偏好用于所有报告，可把上例的 `review` 部分保存到用户主目录的 `.mdreport/config.yaml`（Windows 为 `$HOME\.mdreport\config.yaml`），去掉 `extends`。文件可选，程序不会替你创建。环境变量 `MDREPORT_CONFIG` 可指定其他用户配置路径，设为 `off` 可跳过用户配置。用户文件仅接受 `review`，与原稿目录的 `mdreport.yaml` 分开处理。
 
 同一字段依次采用内置默认值、用户偏好、显式 `--profile` 的父配置和子配置、命令行覆盖值（如 `--review-quality`）。`review` 下的各组按字段合并。`doctor --json` 的 `user_config` 和 `review_settings` 显示实际来源与合并结果，构建日志在 `trace` 中记录本次生效值。配置错误请核对 E201 和具体字段名。
 

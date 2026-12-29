@@ -39,7 +39,7 @@ python "./scripts/mdreport.py" check "报告.docx" --agent
 | E205 | 安装并授权桌面 Word 或安装 LibreOffice，再运行 `python install.py`。仅有虚拟打印机无法导出。 |
 | W321 / W322 | 任一格自然折为两行时轻警告。单格至少三行或同表至少三格折行时重警告。查看 `artifact_paths` 的高清图，行列包含表头。无法定位时查看 `review.table_review`。 |
 | E200 | 用运行脚本的同一 Python 执行 `python -m pip install -U PyYAML`。 |
-| E201 | 恢复默认包或修正 YAML。默认包不含原样板，不能直接强制重建。 |
+| E201 | 根据路径和字段修正 YAML。可用 `--no-project-config` 排除 [mdreport.yaml](templates.md#项目导出设置) 的影响。默认包不含原样板，不能直接强制重建。 |
 | E202 | 安装 Pandoc 并验证 pandoc --version。 |
 | E203 / W203 | 查看 Pandoc 原始消息，核对资源及 TeX 命令。无法转换的公式可拆成较简单的表达式，保留数学含义。 |
 | E204 | 用 profiles 核对项目目录和名称。用 styles 样板.docx --json 核对段落或表格样式名。已存在的模板可直接复用。 |

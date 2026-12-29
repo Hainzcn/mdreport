@@ -22,6 +22,8 @@ description: 用 Markdown 撰写和维护中文报告，按模板程序化生成
 
 在技能目录运行，替换为报告绝对路径。默认在原稿旁生成同名 DOCX，通常会覆盖已有成品。另存用 `-o "目标路径.docx"`。
 
+Markdown 的 `build` 和 `check` 自动读取原稿同目录的 [mdreport.yaml](references/templates.md#项目导出设置)，可指定模板、文献库、引文样式和目录。指定 `--project` 时只查该目录。命令行参数优先，`--no-project-config` 跳过项目设置，`--no-toc` 取消本次目录。其余候选文件只提示，勿自动套用。
+
 ~~~powershell
 python "./scripts/mdreport.py" build "报告.md" --agent
 ~~~

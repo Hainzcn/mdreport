@@ -49,7 +49,61 @@ except ImportError:  # pragma: no cover
 # --------------------------------------------------------------------------- #
 # 配置
 # --------------------------------------------------------------------------- #
-def configured_profile(path):
+def project_defaults(args, root, options):
+    """Apply only declared publishing defaults. Never guess among nearby files."""
+    root = root.resolve()
+    path = root / "mdreport.yaml"
+    if args.no_project_config or not path.is_file():
+        return
+    if yaml is None:
+        raise BuildError("E200", "缺少 PyYAML，请运行 python -m pip install PyYAML")
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict):
+            raise ValueError("请填写项目设置映射")
+        keys = {"profile", "bibliography", "csl", "toc", "toc_depth"}
+        if not keys.intersection(data) and ("extends" in data or "reference" in data):
+            return  # A legacy profile with this filename still requires --profile.
+        for name in data:
+            if name not in keys:
+                raise ValueError(f"不支持项目字段 {name}，排版设置请放入单独的 profile 文件")
+
+        def string(name, value):
+            if not isinstance(value, str) or not value.strip() or "\0" in value:
+                raise ValueError(f"{name} 需要非空字符串")
+            return value
+
+        if "profile" in data and args.profile is DEFAULT_PROFILE:
+            name = string("profile", data["profile"])
+            if name in profiles.BUNDLED:
+                args.profile = profiles.BUNDLED[name]
+            elif re.fullmatch(r"[\w-]+", name):
+                args.profile = profiles.project_dir(root) / name / "profile.yaml"
+            elif Path(name).suffix.lower() in (".yaml", ".yml"):
+                args.profile = root / name
+            else:
+                raise ValueError("profile 需要模板名或 YAML 路径")
+            options["auto_profile"] = True
+        if "bibliography" in data and not args.bibliography:
+            items = data["bibliography"]
+            args.bibliography = [root / string("bibliography", v)
+                                 for v in (items if isinstance(items, list) else [items])]
+        if "csl" in data and not args.csl:
+            args.csl = root / string("csl", data["csl"])
+        depth = data.get("toc_depth")
+        if "toc_depth" in data and (type(depth) is not int or not 1 <= depth <= 6):
+            raise ValueError("toc_depth 需要 1 到 6 的整数")
+        toc = data.get("toc", depth is not None)
+        if type(toc) is not bool:
+            raise ValueError("toc 需要 true 或 false")
+        if args.command == "build" and not args.no_toc and not args.toc_depth and (args.toc or toc):
+            args.toc_depth = depth or 3
+        options["project_config"] = str(path)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise BuildError("E201", f"请检查 {path}。{exc}。可用 --no-project-config 跳过。") from exc
+
+
+def configured_profile(path, *, automatic=False):
     """Load personal review defaults only for the requested build/check/doctor."""
     location = os.getenv("MDREPORT_CONFIG")
     user = {}
@@ -69,6 +123,16 @@ def configured_profile(path):
             except (OSError, ValueError, yaml.YAMLError) as exc:
                 raise BuildError("E201", f"请检查用户配置 {config}。{exc}") from exc
     prof = load_profile(path, user=user)
+    if automatic:
+        # A report directory cannot opt into executable readers/filters or template writes.
+        pandoc = prof["raw"].get("pandoc", {})
+        reader = pandoc.get("from", DEFAULT_READER)
+        if (pandoc.get("extra_args") or not isinstance(reader, str)
+                or not re.fullmatch(r"[a-zA-Z][\w+-]*", reader)
+                or pandoc.get("wrap", "none") not in ("none", "auto", "preserve")):
+            raise BuildError("E201", f"自动模板不支持额外 Pandoc 参数或自定义读取器。确认后请显式指定 --profile \"{path}\"。")
+        if not prof["raw"]["reference"]["file"].is_file():
+            raise BuildError("E201", f"自动模板须有现成的参考文档。如需重建请显式指定 --profile \"{path}\"。")
     prof["user_config"] = source
     return prof
 
@@ -536,7 +600,7 @@ def cmd_build(md: Path, out: Path, prof=None, do_pdf=False, *, profile_path=DEFA
             publishing.options(md, result, bibliography, csl, toc_depth)
             if prof is None:
                 result.trace["profile"] = str(profile_path.resolve())
-                prof = configured_profile(profile_path)
+                prof = configured_profile(profile_path, automatic=result.layout.get("auto_profile"))
             build_docx(md, out, prof, result, rebuild)
         except BuildError as exc:
             result.issue(exc.code, str(exc), **exc.location)
@@ -727,11 +791,13 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="clean 仅列出待清理、保留目录及字节数")
     ap.add_argument("--profile", default=DEFAULT_PROFILE, help="模板名或配置 YAML 路径")
     ap.add_argument("--project", type=Path, help="项目模板所在的项目目录，默认为源文件目录或命令工作目录")
+    ap.add_argument("--no-project-config", action="store_true", help="跳过原稿或 --project 目录的 mdreport.yaml")
     ap.add_argument("--name", help="导入模板的项目名称")
     ap.add_argument("--map", dest="mapping", action="append", default=[], metavar="角色=样式名")
     ap.add_argument("--confirm", action="store_true", help="确认并保存样板的样式映射和参考文档")
     ap.add_argument("--pdf", action="store_true", help="同时交付 PDF")
     ap.add_argument("--toc", action="store_true", help="生成可跳转目录，默认显示三级章节")
+    ap.add_argument("--no-toc", action="store_true", help="本次不使用项目配置中的目录")
     ap.add_argument("--toc-depth", type=int, choices=range(1, 7), help="指定目录层级，自动启用目录")
     ap.add_argument("--renderer", choices=("auto", "word", "libreoffice"),
                     help="PDF 和预览默认优先使用 Windows Word，失败时尝试 LibreOffice")
@@ -761,6 +827,11 @@ def main():
     output.add_argument("--agent", action="store_true", help="精简构建结果与诊断")
     output.add_argument("--json", action="store_true", help="标准输出只返回一个 JSON 对象")
     a = ap.parse_args()
+    markdown = a.command in ("build", "check") and a.target and Path(a.target).suffix.lower() != ".docx"
+    if a.no_project_config and not markdown:
+        ap.error("--no-project-config 仅用于 Markdown 的 build 或 check")
+    if a.no_toc and (a.command != "build" or a.toc or a.toc_depth):
+        ap.error("--no-toc 仅用于 build，不能和 --toc 或 --toc-depth 同用")
     if a.command == "optimize":
         if a.profile is not DEFAULT_PROFILE or a.project:
             ap.error("optimize 沿用基准配置，更换模板后请重新 build --review")
@@ -813,7 +884,11 @@ def main():
     project = a.project or (Path(a.target).resolve().parent if a.command in ("build", "check")
                             and a.target else Path.cwd())
     try:
-        if a.profile is DEFAULT_PROFILE and a.command in ("build", "check"):
+        if markdown:
+            project_defaults(a, project, options)
+            if options.get("auto_profile") and a.rebuild_ref:
+                raise BuildError("E201", "--rebuild-ref 重建项目模板时请显式指定 --profile。")
+        if markdown and not explicit_profile and not options.get("auto_profile"):
             options["suggest_profiles"] = project
         a.profile = profiles.resolve(a.profile, project)
         if a.command == "profiles":
@@ -834,7 +909,7 @@ def main():
     except (BuildError, *FILE_ERRORS) as exc:
         result = Result(a.command)
         result.issue(getattr(exc, "code", "E204"), f"请检查样板、模板名和路径。{exc}")
-        return result.finish(1, "json" if a.json else "text")
+        return result.finish(1, "json" if a.json else "agent" if a.agent else "text")
     if a.command == "doctor":
         if a.target:
             ap.error("检查指定配置请使用 doctor --profile 配置.yaml")
@@ -879,7 +954,7 @@ def main():
                 for name in missing:
                     result.issue("E105", f"Word 域或内部链接指向已失效书签 {name}。", identifier=name, subtype="unresolved_ref")
                 return result.finish(int(bool(missing)), mode)
-            prof = configured_profile(a.profile)
+            prof = configured_profile(a.profile, automatic=options.get("auto_profile"))
             publishing.options(target.resolve(), result, a.bibliography, a.csl)
             if check_source(target.resolve(), prof, result) and result.trace["publishing"]["pandoc_args"]:
                 run_pandoc(target.resolve(), None, None, prof["raw"], result)

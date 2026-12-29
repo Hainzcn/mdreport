@@ -51,7 +51,7 @@ def suggestions(md, root):
     """Only advertise conventionally named profiles. Never load unselected YAML."""
     names = [name for name in available(root) if name not in BUNDLED]
     for path in sorted(md.parent.iterdir()):
-        if (path.suffix.lower() in (".yaml", ".yml") and path.is_file()
+        if (path.name.casefold() != "mdreport.yaml" and path.suffix.lower() in (".yaml", ".yml") and path.is_file()
                 and (path.stem.casefold() == md.stem.casefold()
                      or re.search(r"(?:^|[._-])(?:mdreport|profile)$", path.stem, re.I))):
             names.append(str(path.resolve()))
