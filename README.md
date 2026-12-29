@@ -567,7 +567,7 @@ python src/mdreport.py cover --template course --blank -o 空白封面.docx --re
 python src/mdreport.py build 报告.md --profile default --cover-template "user:课程设计" --review --agent
 ~~~
 
-确认前检查 `summary.cover_ready`。封面提取成功后，`cover.yaml` 保存版式，`cover-values.yaml` 按占位词注释填写正式值。`--blank` 显示占位词，正式导出不会回填占位词。原图保存在 `assets/`，共享前检查图片和填写内容。署名缺失或无法处理封面时，顶层返回 `partial`，确认只保存正文预设。另有可直接复制的[三行标题、五行署名布局](skill/assets/examples/cover.yaml)和[配套填写文件](skill/assets/examples/cover-values.yaml)。
+确认前检查 `summary.cover_ready`。封面提取成功后，`cover.yaml` 保存版式，`cover-values.yaml` 按占位词注释填写正式值。`--blank` 显示占位词，正式导出不会回填占位词。按 `cover.signature_fields` 核对署名条目和顺序。脚本统一设置署名组的位置、行距、标签宽度和填写线，日期也可与姓名、学号一起排版。普通内嵌图片保存在 `assets/`，共享前检查图片和填写内容。署名缺失或无法处理封面时，顶层返回 `partial`，确认只保存正文预设。另有可直接复制的[三行标题、五行署名布局](skill/assets/examples/cover.yaml)和[配套填写文件](skill/assets/examples/cover-values.yaml)。
 
 最后一条命令直接组合内置正文和个人封面。正文页码默认从 1 开始，模板中已有起始页码时沿用该值，项目可用 `cover.body_page_start` 覆盖。试运行预览保存在独立临时目录，查看 `cover.preview`、`cover.review.images` 和 `review_items`。核对后可删除预览目录。标题中的 `<br>` 默认分隔课题与副标题。W516 提示封面后可能残留手写信息，默认不会删除。
 

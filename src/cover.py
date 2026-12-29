@@ -120,7 +120,7 @@ def title_lines(raw, reader):
 
 
 def metadata(info, start, config, fields, values, result):
-    labels = {**LABELS, "课程": "course", "实验": "experiment"}
+    labels = {**LABELS, "实验": "experiment"}
     lines = info["lines"]
     stop = next((i-1 for i, _, _ in info["headings"] if i > start), len(lines))
     found = []
@@ -246,9 +246,16 @@ def rows(template):
             check(layout, ("method", "align", "label_width_cm", "value_width_cm", "value_align", "underline"), where+".layout")
             if layout.get("method", "tab_stops") != "tab_stops" or not isinstance(b.get("fields"), list) or not b["fields"]:
                 raise BuildError("E201", f"{where} 需要 tab_stops 布局和非空 fields。")
+            size = b.get("size_pt", 14)
             for j, item in enumerate(b["fields"]):
                 check(item, ("key", "label", "required", "default", "placeholder"), f"{where}.fields[{j}]")
+                if not item.get("label"):
+                    raise BuildError("E201", f"{where}.fields[{j}] 缺少标签。")
+            span = max(units(item["label"], size) for item in b["fields"])
+            for j, item in enumerate(b["fields"]):
                 row = dict(b, **layout, **item)
+                row["label_width_cm"] = max(layout.get("label_width_cm", 0), (span+240)/CM)
+                row["label_span"] = span
                 row["type"] = "field"
                 if j:
                     row.pop("space_before_cm", None)
@@ -510,7 +517,15 @@ def generate(parts, layout, standalone=False):
             label = row["label"]
             label_bold = row.get("label_bold", bold)
             underline = row.get("underline", True)
-            content = run(row, label, bold=label_bold)
+            # Keep the last glyph untracked so the label cannot consume the
+            # first tab stop. This also keeps the filling line independent.
+            extra = row.get("label_span", 0) - units(label, row["size_pt"])
+            if extra > 0 and len(label) > 1:
+                step = extra / (len(label)-1) / 20
+                content = run(row, label[:-1], bold=label_bold, spacing=step)
+                content += run(row, label[-1], bold=label_bold)
+            else:
+                content = run(row, label, bold=label_bold)
             if row.get("wrap_title"):
                 content += start_mark + run(row, value, bold=bold, underline=underline) + end_mark
             else:
@@ -622,20 +637,70 @@ def inspect_pdf(pdf, layout):
     return issues
 
 
-LABELS = {
-    "课程名称": "course", "实验名称": "experiment",
-    **dict.fromkeys(("课题名称", "课题题目", "设计题目", "设计课题", "项目名称", "项目标题", "报告题目",
-                     "论文题目", "课题", "题目", "设计名称", "项目题目", "课程设计题目", "毕业设计题目"), "project_title"),
-    **dict.fromkeys(("学院", "院系", "院（系）", "院(系)", "院别", "所在学院", "学生学院", "学院名称"), "college"),
-    **dict.fromkeys(("专业", "所学专业", "专业名称", "学生专业"), "major"),
-    **dict.fromkeys(("班级", "行政班级", "所在班级", "学生班级"), "class"),
-    **dict.fromkeys(("学号", "学生学号", "学生编号", "学籍号"), "student_id"),
-    **dict.fromkeys(("姓名", "学生姓名", "作者姓名", "学生名字", "作者"), "author"),
-    **dict.fromkeys(("指导教师", "指导老师", "指导教师姓名", "指导老师姓名", "导师", "指导导师"), "supervisor"),
-    "年级": "grade", "日期": "date", "完成日期": "date", "提交日期": "date"
+# Only the known label is copied. The part following it can contain private data.
+FIELD_NAMES = {
+    "course": ("课程名称", "课程名", "课程"),
+    "course_id": ("课程号", "课程编号", "课程代码"),
+    "experiment": ("实验名称", "实验项目", "实验题目"),
+    "experiment_id": ("实验编号", "实验序号"),
+    "project_title": ("课题名称", "课题题目", "设计题目", "设计课题", "项目名称", "项目标题", "报告题目",
+                      "论文题目", "课题", "题目", "设计名称", "项目题目", "课程设计题目", "毕业设计题目"),
+    "college": ("学院", "院系", "院（系）", "院(系)", "院别", "所在学院", "学生学院", "学院名称", "所属学院",
+                "所在院系", "院系名称", "系别", "系部", "所属院系", "教学单位"),
+    "major": ("专业", "所学专业", "专业名称", "学生专业", "所在专业", "专业方向", "所属专业"),
+    "class": ("班级", "行政班级", "所在班级", "学生班级", "教学班", "教学班级", "班别", "班级名称", "自然班"),
+    "major_class": ("专业班级", "专业及班级", "专业与班级", "专业年级班级", "学生专业班级"),
+    "student_id": ("学号", "学生学号", "学生编号", "学籍号", "学生证号", "本人学号", "学员编号"),
+    "author": ("姓名", "学生姓名", "作者姓名", "学生名字", "作者", "学员姓名", "本人姓名", "报告人",
+               "实验人", "实验者", "实验者姓名", "设计者", "设计人", "撰写人"),
+    "supervisor": ("指导教师", "指导老师", "指导教师姓名", "指导老师姓名", "导师", "指导导师", "导师姓名",
+                   "校内导师", "指导教师签名", "指导教师签字", "指导员"),
+    "external_supervisor": ("校外导师", "企业导师", "校外指导教师"),
+    "supervisor_title": ("指导教师职称", "导师职称", "教师职称"),
+    "instructor": ("任课教师", "任课老师", "授课教师", "授课老师", "主讲教师", "实验教师", "实验老师"),
+    "assistant": ("助教", "助教姓名", "辅导老师", "辅导教师"),
+    "grade": ("年级", "所在年级", "入学年级", "学生年级"),
+    "group": ("组别", "组号", "小组", "小组编号", "实验组号", "实验组别", "实验小组", "小组名称", "小组号"),
+    "leader": ("组长", "组长姓名", "小组长", "项目负责人"),
+    "members": ("组员", "组员姓名", "小组成员", "小组成员姓名", "实验组成员", "同组人", "同组人员", "同组成员", "合作者"),
+    "semester": ("学期", "学年学期", "学年", "开课学期", "所在学期"),
+    "date": ("日期", "完成日期", "提交日期", "填写日期", "报告日期", "撰写日期", "设计日期", "提交时间", "完成时间"),
+    "experiment_date": ("实验日期", "实验时间", "实验起止时间"),
+    "location": ("实验地点", "实验室", "实验室名称", "实习地点", "实验场所"),
+    "seat": ("座位号", "台号", "实验台号", "机号", "工位号"),
+    "score": ("成绩", "得分", "评分", "实验成绩", "报告成绩", "评定成绩"),
+    "reviewer": ("评阅教师", "批阅教师", "评阅老师", "评阅人", "批改教师"),
 }
-LABEL_PREFIXES = sorted(LABELS, key=len, reverse=True)
-PERSONAL = {"college", "major", "class", "student_id", "author", "supervisor", "grade"}
+LABELS = {label: key for key, names in FIELD_NAMES.items() for label in names}
+PERSONAL = {"college", "major", "class", "major_class", "student_id", "author", "supervisor",
+            "instructor", "external_supervisor", "grade", "group", "members", "leader", "assistant"}
+
+# Match the longest alias first, allowing spaces between printed characters.
+_LABEL = "|".join(r"[ \u3000]*".join(map(re.escape, label)) for label in sorted(LABELS, key=len, reverse=True))
+_HEAD = re.compile(r"^[\s:：]*(" + _LABEL + r")")
+_MORE = re.compile(r"[\s|｜,，;；]+(" + _LABEL + r")(?=[ \u3000]*(?:[:：\t_＿]|$))")
+
+
+def _labels(raw):
+    first = _HEAD.match(raw)
+    if not first:
+        return []
+    label = "".join(first[1].split())
+    tail = raw[first.end():].rstrip()
+    # A compact Word label may directly abut its value. A generic heading
+    # such as 课程设计报告 or 专业实习报告 must remain a title.
+    if tail and tail[0] not in " \t　:：_＿|｜" and (
+            label in ("课程", "课程名", "实验室", "小组", "成绩", "评分", "报告人")
+            or tail.endswith(("报告", "论文", "设计", "总结"))):
+        return []
+    if LABELS[label] == "project_title":
+        return [label]
+    labels = [label]
+    for match in _MORE.finditer(tail):
+        other = "".join(match[1].split())
+        if LABELS[other] != "project_title":
+            labels.append(other)
+    return labels
 
 
 def preview(docx, item, renderer):
@@ -716,80 +781,27 @@ def _inherited(sid, by_id):
     return [by_id[key] for key in reversed(chain)]
 
 
-def _tab_stops(p, sid, by_id):
-    """Resolve inherited tab positions and explicit clear entries in document order."""
-    stops = {}
-    for node in _inherited(sid, by_id) + [p]:
-        for stop in node.findall(W+"pPr/"+W+"tabs/"+W+"tab"):
-            pos = int(stop.get(W+"pos", "0"))
-            kind = stop.get(W+"val")
-            if kind == "clear":
-                stops.pop(pos, None)
-            else:
-                stops[pos] = kind
-    return {kind: pos for pos,kind in sorted(stops.items())}
-
-
-def _group(blocks, pending, width):
-    from collections import deque
-    blocks = deque(blocks)
-    grouped = []
-    while blocks:
-        row = blocks.popleft()
-        marker = row.pop("_signature", None)
-        if not marker:
-            grouped.append(row)
-            continue
-        group = [row]
-        while blocks:
-            if (len(blocks) >= 2 and blocks[0]["type"] == "spacer"
-                    and blocks[1].get("_signature") == marker):
-                gap = blocks.popleft()["height_cm"]
-                blocks[0]["space_before_cm"] = blocks[0].get("space_before_cm", 0) + gap
-            if blocks[0].get("_signature") != marker:
-                break
-            blocks[0].pop("_signature")
-            group.append(blocks.popleft())
-        indexes = [r.pop("_index") for r in group]
-        if len(group) < 2:
-            grouped.extend(group)
-            for i, r in zip(indexes, group):
-                pending.append(dict(index=i, mapped_key=r["key"], reason="独立署名行", action="保留独立字段"))
-            continue
-        size = row["size_pt"]
-        minimum = (max(units(r["label"], size) for r in group) + 140)/CM
-        left = max(minimum, row.get("label_width_cm", 2.5))
-        value = min(row.get("value_width_cm", 7.5), width-left-.01)
-        if value < .1:
-            raise BuildError("E201", "署名超出版心，请检查原样板字号与缩进。")
-        fields = [{k: r[k] for k in ("key", "label", "required")} for r in group]
-        layout = dict(method="tab_stops", label_width_cm=round(left, 3), value_width_cm=round(value, 3),
-                      underline=row.get("underline", True))
-        common = {k: row[k] for k in ("size_pt", "font", "line_height_pt", "label_bold", "space_before_cm") if k in row}
-        common["space_after_cm"] = group[-1].get("space_after_cm", 0)
-        gaps = [max(a.get("space_after_cm", 0), b.get("space_before_cm", 0)) for a,b in zip(group,group[1:])]
-        common["line_height_pt"] = round(max(size*1.65, common["line_height_pt"] + sum(gaps)/len(gaps)*CM/20), 2)
-        grouped.append(dict(type="field_group", fields=fields, layout=layout, **common))
-    return grouped
-
-
-def _position_signatures(blocks, height):
-    """Add space above compact signature groups, reserving room for bottom text."""
+def _insert_signatures(blocks, index, fields, width, height):
+    """Lay out one group from semantic fields, independent of source formatting."""
     def measure(block):
         if block["type"] == "spacer":
             return block["height_cm"]
-        lines = len(block.get("fields", [None]))
-        cm = block["height_cm"] if block["type"] == "image" else block["line_height_pt"] * lines * 20 / CM
+        cm = block["height_cm"] if block["type"] == "image" else block["line_height_pt"] * 20 / CM
         return cm + block.get("space_before_cm", 0) + block.get("space_after_cm", 0)
 
-    for i, block in enumerate(blocks):
-        if block["type"] == "field_group":
-            above = sum(map(measure, blocks[:i]))
-            gap = block.get("space_before_cm", 0)
-            extra = min(.59*height - above - gap, height - sum(map(measure, blocks)) - .7)
-            if extra > 0:
-                block["space_before_cm"] = round(gap + extra, 3)
-            break
+    size = 14
+    label_width = max(2.5, max(units(f["label"], size) for f in fields)/CM + .6)
+    value_width = min(7.5, width - label_width - .02)
+    if value_width < .1:
+        raise BuildError("E201", "署名区超出版心，请检查页面边距。")
+    above = sum(map(measure, blocks[:index]))
+    room = height - sum(map(measure, blocks)) - .7
+    line = max(21, min(32, int(room * CM / 20 / len(fields))))
+    gap = max(0, min(.59*height - above, room - line*20*len(fields)/CM))
+    blocks.insert(index, dict(type="field_group", font="宋体", size_pt=size, line_height_pt=line,
+                              space_before_cm=round(gap, 3), fields=fields,
+                              layout=dict(method="tab_stops", label_width_cm=round(label_width, 3),
+                                          value_width_cm=round(value_width, 3), underline=True)))
 
 
 def extract(sample, folder, policy="safe"):
@@ -816,6 +828,7 @@ def _extract(body, styles, archive, targets, folder):
         return dict(status="skipped", reason="首页含复杂对象，仅导入正文。", unsupported=unsupported)
     blocks, pending, keys = [], [], set()
     assets, placeholders = {}, {}
+    signatures, group_index = [], None
     image_errors = []
     effective = style_analysis.formats(styles, [])
     default = next((s.get(W+"styleId") for s in styles.findall(W+"style")
@@ -838,6 +851,24 @@ def _extract(body, styles, archive, targets, folder):
             base.update(style_analysis.properties(p.find(W+"pPr")))
         lines = list(_lines(p))
         for j, (first, raw) in enumerate(lines):
+            labels = _labels(raw) if isinstance(raw, str) else []
+            if labels and LABELS[labels[0]] != "project_title":
+                # Discard blank positioning paragraphs next to the signature
+                # area, including the gap before the first row.
+                if blocks and blocks[-1]["type"] == "spacer":
+                    blocks.pop()
+                group_index = len(blocks)
+                for label in labels:
+                    base_key = key = LABELS[label]
+                    number = 1
+                    while key in keys:
+                        number += 1
+                        key = f"{base_key}_{number}"
+                    if number > 1:
+                        note(i, key, "同类署名重复", "按出现顺序分配独立填写键")
+                    signatures.append(dict(key=key, label=label, required=key in ("student_id", "author")))
+                    keys.add(key)
+                continue
             props = base.copy()
             if first is not None:
                 # Overlay only explicitly inherited character properties. Document
@@ -872,6 +903,8 @@ def _extract(body, styles, archive, targets, folder):
                 blocks.append(image)
                 continue
             if not text:
+                if group_index == len(blocks):
+                    continue
                 cm = (height*20+before+after)/CM
                 if cm >= .1:
                     if blocks and blocks[-1]["type"] == "spacer":
@@ -886,41 +919,23 @@ def _extract(body, styles, archive, targets, folder):
             if after:
                 row["space_after_cm"] = round(after/CM, 3)
             bold = props.get("b") in ("1", "true", "on")
-            normalized = text.replace(":", "").replace("：", "")
-            label = next((k for k in LABEL_PREFIXES if normalized.startswith(k)), None)
-            key = LABELS.get(label)
-            if key in keys:
-                note(i, key, "重复字段", "按独立占位文字保留")
-                key = label = None
-            if not label or key == "project_title":
-                n = len(placeholders)+1
-                key = key or f"text_{n}"
-                placeholders[key] = f"示例文本{n}"
-                # The project line is a centred title, without the original label or tabs.
-                row.update(type="title", key=key, bold=bold, required=True, placeholder=placeholders[key],
-                           align="center" if key == "project_title" else align)
-                spacing = int(props.get("spacing.val", 0))
-                if spacing:
-                    row["character_spacing_pt"] = spacing/20
-            else:
-                row.update(type="field", key=key, label=label, label_bold=bold, underline=True,
-                           required=key in ("student_id", "author"))
-                stops = _tab_stops(p, sid, by_id)
-                indent = int(props.get("ind.left", 0))
-                left, center, right = (stops.get(k, 0) for k in ("left", "center", "right"))
-                if (left-indent > units(label, size) and left < center < right <= width*CM+1
-                        and abs(left+right-2*center) < 40):
-                    row["label_width_cm"] = round((left-indent)/CM, 3)
-                    row["value_width_cm"] = round((right-left)/CM, 3)
-                else:
-                    note(i, key, "缺少可靠制表位", "按版心估算列宽")
-                if key in PERSONAL:
-                    row.update(_index=i, _signature="personal")
+            n = len(placeholders)+1
+            project = bool(labels) and "project_title" not in keys
+            key = "project_title" if project else f"text_{n}"
+            if labels and not project:
+                note(i, key, "重复课题", "按独立占位文字保留")
+            placeholders[key] = f"示例文本{n}"
+            row.update(type="title", key=key, bold=bold, required=True, placeholder=placeholders[key],
+                       align="center" if project else align)
+            spacing = int(props.get("spacing.val", 0))
+            if spacing:
+                row["character_spacing_pt"] = spacing/20
             keys.add(key)
             blocks.append(row)
 
     personal = keys & PERSONAL
-    details = dict(fields=sorted(keys), review_paragraphs=sorted({r["index"] for r in pending}),
+    details = dict(fields=sorted(keys), signature_fields=signatures,
+                   review_paragraphs=sorted({r["index"] for r in pending}),
                    review_items=pending, text_policy="placeholder", retained_fields=[],
                    placeholders=placeholders, images=len(assets))
     if not ({"author", "student_id"} <= personal or len(personal) >= 3):
@@ -928,10 +943,8 @@ def _extract(body, styles, archive, targets, folder):
     if image_errors:
         return dict(status="partial", reason="有图片无法提取，请核对原始封面的内嵌图片。", **details)
 
-    blocks = _group(blocks, pending, width)
-    details["review_paragraphs"] = sorted({r["index"] for r in pending})
     height = (16838 - sum(int(mar.get(W+k, 1440)) if mar is not None else 1440 for k in ("top","bottom")))/CM
-    _position_signatures(blocks, height)
+    _insert_signatures(blocks, group_index, signatures, width, height)
     mapping = ["# 在冒号后填写正式值。留空表示未设置，学号等字符串请加引号。"]
     for row in rows({"blocks": blocks}):
         if "key" in row:

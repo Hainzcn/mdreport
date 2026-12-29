@@ -91,11 +91,27 @@ python "./scripts/mdreport.py" build "D:/项目/报告.md" --cover-template "封
 
 `blank` 忽略填写文件和项目中的填写值。正式导出时，`--cover-value` 优先于 `cover.values`，其次读取填写文件。填写文件中只写键名和冒号表示未指定，显式 `""` 表示填写空字符串。`project_title` 可用于 `title` 或 `field`。未指定课题时，默认取首个一级标题的主标题。其余缺项仅可取固定 `default`，`required: true` 仍会检查空值。使用模板中的 `character_spacing_pt` 时，先检查实际效果再决定是否手动加空格。
 
+## 署名组的识别与排版
+
+脚本按封面中的出现顺序提取署名标签，统一生成一个 `field_group`。首次导入时核对 `cover.signature_fields` 中的有序键名和标签。源稿的填写内容、署名字体、缩进、空行和制表位均不带入。封面其余文本块、普通图片和底部落款仍按各自的规则处理。
+
+标签允许字间空格、全角或半角冒号及制表符，优先识别较长的名称。同一行可写“姓名：示例甲　学号：0012”，也可用竖线分隔。重复的同类字段依次生成 `members`、`members_2` 等独立键。识别范围限定为已知标签，未识别的普通文字仍用占位词。带课题标签的行单独映射到 `project_title`。
+
+| 类别 | 可识别的标签示例 |
+|---|---|
+| 学生信息 | 学院、专业、专业班级、年级、班级、学生姓名、学生学号 |
+| 教学人员 | 指导老师、校外导师、导师职称、任课教师、助教、评阅教师 |
+| 课程与实验 | 课程名称、课程号、学期、实验名称、实验编号、实验地点、台号 |
+| 小组信息 | 组别、组长、组员、同组人员 |
+| 时间与评价 | 日期、完成日期、实验时间、成绩 |
+
+署名组默认采用 14 磅宋体，按页面剩余空间安排在封面下部。每行使用相同的制表位，短标签的首尾与组内最长标签对齐，填写线默认宽 7.5 厘米。生成后可在 `cover.yaml` 调整 `fields` 的顺序、`line_height_pt`、`space_before_cm` 和 `layout.value_width_cm`。`label_width_cm` 指标签列宽，标签过长时会自动扩大到能容纳文字和间距的宽度。
+
 ## 从旧封面起步
 
 按[首次导入](templates.md#首次导入)操作，在预览和保存命令中都加 `--extract-cover`。先用 `--review`，打开 `cover.preview` 和 `cover.review.images`，核对标题、署名线、图片和底部信息。`review.status` 为 `overflow` 时需查看每一页，为 `failed` 时可先打开 DOCX 并检查 `reason`。未确认时不会登记预设，核对后可删除 `review.directory`。
 
 - 脚本按首个分页或分节边界内的顺序保留文字块及手动换行。普通文字依次替换成“示例文本1”“示例文本2”等。带课题标签的行使用同一编号序列，键为 `project_title`。未标明课题的普通文本用 `text_N`，如需从正文取题目，可将对应键在布局和填写文件中同时改为 `project_title`。旧参数 `--cover-text safe` 和 `faithful` 均使用占位词。
-- 先看 `summary.cover_ready` 和 `cover.status`。检测到姓名及学号，或至少三种不同的个人信息项才可保存封面。缺项或图片无法提取返回 `partial`，无边界或含表格、文本框等复杂对象返回 `skipped`。这两种情况顶层均为 `partial`，附 W517。此时 `--confirm` 只保存正文预设，`saved` 不能单独证明已保存封面。
+- 先看 `summary.cover_ready` 和 `cover.status`。检测到姓名及学号，或至少三种不同的个人信息项才可保存封面。缺项或图片无法提取返回 `partial`，无边界或含表格、文本框等复杂对象返回 `skipped`。图片作为文本框背景也属于此类，若要导入请在样板副本中改为普通内嵌图片。这两种情况顶层均为 `partial`，附 W517。此时 `--confirm` 只保存正文预设，`saved` 不能单独证明已保存封面。
 - `extracted` 时核对 `cover.placeholders`、`review_paragraphs` 与 `review_items`，确认后加 `--confirm`。预设目录包含 `cover.yaml`、`cover-values.yaml` 和 `cover-preview.docx`。按上面的填写方式配置，空白预览可随时用 `cover --profile "user:预设名" --blank -o "空白封面.docx"` 重建。
 - 图片从 DOCX 内部关系读取，保存在预设的 `assets/`，迁移时一并复制。支持常见内嵌图片和有尺寸的 VML 图片。浮动图会转为行内图，环绕、裁剪和旋转效果需人工核对。不会下载外链。原始图片字节保留，图中文字、标识和元数据可能含个人信息。共享模板前请检查图片并清空填写文件。

@@ -373,7 +373,7 @@ class Presets(unittest.TestCase):
         self.assertTrue(Path(preview["preview"]).is_file())
         self.assertFalse((self.work/".mdreport/profiles/预览").exists())
         self.assertNotIn("虚构大学","".join(self.document(dict(docx=preview["preview"])).itertext()))
-        self.assertTrue(preview["review_items"])
+        self.assertEqual(preview["review_items"], [])
         saved = self.call(*args,"--cover-text","faithful","--confirm")
         layout = Path(saved["profile"]).with_name("cover.yaml").read_text(encoding="utf8")
         self.assertNotIn("虚构大学",layout)
@@ -426,7 +426,7 @@ class Presets(unittest.TestCase):
                          ["college","major","class","student_id","author","supervisor"])
         preview = self.document(dict(docx=result["cover"]["preview"]))
         self.assertIn("示例文本4","".join(preview.itertext()))
-        self.assertTrue(any(n.text=="学院" for n in preview.iter(W+"t")))
+        self.assertTrue(any("".join(p.itertext())=="学院" for p in preview.iter(W+"p")))
         self.configure(template="占位")
         data = self.call("build",self.md)
         self.assertTrue(data["cover"]["title_consumed"])
@@ -446,6 +446,77 @@ class Presets(unittest.TestCase):
         text = "".join(self.document(blank).itertext())
         self.assertNotIn("0098",text)
         self.assertIn("示例文本1",text)
+
+    def test_signature_layout_ignores_source_format(self):
+        items = ["指导老师：示例", "学 号：0001", "姓名：甲", "班级：测试班", "日期：某日"]
+        sample = self.sample_with_cover(["课程设计报告", *items])
+        data = self.call("import-template", sample, "--name", "普通", "--extract-cover", "--confirm")
+        baseline = yaml.safe_load(Path(data["profile"]).with_name("cover.yaml").read_text(encoding="utf8"))
+        self.assertEqual(baseline["blocks"][0]["placeholder"], "示例文本1")
+        group = baseline["blocks"][-1]
+        self.assertEqual(data["cover"]["signature_fields"], group["fields"])
+        self.assertEqual([f["label"] for f in group["fields"]], ["指导老师","学号","姓名","班级","日期"])
+        self.assertEqual([f["key"] for f in group["fields"]], ["supervisor","student_id","author","class","date"])
+        styled = self.root/"spaced.docx"
+        with ZipFile(sample) as src, ZipFile(styled, "w") as dst:
+            for name in src.namelist():
+                part = src.read(name)
+                if name == "word/document.xml":
+                    for item in items:
+                        xml = ('<w:p><w:pPr><w:jc w:val="right"/><w:spacing w:after="60"/></w:pPr>'
+                               f'<w:r><w:t>{item}</w:t></w:r></w:p>')
+                        new = ('<w:p/><w:p><w:pPr><w:tabs><w:tab w:pos="6500" w:val="right"/></w:tabs>'
+                               '<w:ind w:left="6000"/><w:spacing w:before="2000" w:line="1200"/></w:pPr>'
+                               '<w:r><w:rPr><w:sz w:val="84"/><w:b/><w:rFonts w:eastAsia="黑体"/></w:rPr>'
+                               f'<w:t>{item}</w:t></w:r></w:p><w:p/>')
+                        self.assertIn(xml.encode(), part)
+                        part = part.replace(xml.encode(), new.encode())
+                dst.writestr(name, part)
+        other = self.call("import-template", styled, "--name","变化","--extract-cover","--confirm")
+        self.assertEqual(other["cover"]["review_items"], [])
+        self.assertEqual(baseline, yaml.safe_load(Path(other["profile"]).with_name("cover.yaml").read_text(encoding="utf8")))
+        doc = self.document(dict(docx=other["cover"]["preview"]))
+        fields = [p for p in doc.iter(W+"p") if p.find(".//"+W+"tabs") is not None]
+        self.assertEqual(len(fields), 5)
+        self.assertEqual(len({tuple(t.get(W+"pos") for t in p.find(".//"+W+"tabs")) for p in fields}), 1)
+        for p in fields:
+            width = 0
+            for r in p.findall(W+"r"):
+                if r.find(W+"tab") is not None:
+                    break
+                spacing = int(r.find(W+"rPr/"+W+"spacing").get(W+"val"))
+                width += len(r.find(W+"t").text) * (14*20+spacing)
+            self.assertEqual(width, 4*14*20)
+            self.assertEqual(spacing, 0)
+
+    def test_signature_pool_and_multiple_items(self):
+        sample = self.sample_with_cover(["课程设计报告", "实验地点：测试楼", "姓 名：示例甲　学号：0012",
+                                         "专业班级：某班 | 任课教师：某人", "组员：示例乙", "组员：示例丙",
+                                         "实 验 日 期：某日", "成绩：待填", "非字段落款"])
+        result = self.call("import-template", sample, "--name","组合","--extract-cover","--confirm")
+        folder = Path(result["profile"]).parent
+        layout = (folder/"cover.yaml").read_text(encoding="utf8")
+        blocks = yaml.safe_load(layout)["blocks"]
+        self.assertEqual([b["type"] for b in blocks], ["title", "field_group", "title"])
+        self.assertEqual([f["key"] for f in blocks[1]["fields"]],
+                         ["location","author","student_id","major_class","instructor","members","members_2",
+                          "experiment_date","score"])
+        self.assertNotRegex(layout+(folder/"cover-values.yaml").read_text(encoding="utf8"), "示例甲|示例乙|示例丙|0012|某班|某人|某日|待填")
+        self.assertEqual(result["cover"]["review_items"][0]["mapped_key"], "members_2")
+        for title in ("课程设计报告", "专业实习报告", "实验室安全须知", "小组讨论总结"):
+            self.assertEqual(cli.cover._labels(title), [])
+        for label in cli.cover.LABELS:
+            self.assertEqual(cli.cover._labels(label+"：测试"), [label])
+        self.assertEqual(cli.cover._labels("学　院：测试学院"), ["学院"])
+        self.assertEqual(cli.cover._labels("学生学号\t\t001\t姓名\t甲"), ["学生学号", "姓名"])
+
+    def test_textbox_picture_still_skipped(self):
+        pic = ('<w:p><w:r><w:drawing><w:txbxContent><w:p/></w:txbxContent></w:drawing></w:r></w:p>')
+        sample = self.sample_with_cover(["指导老师", "学号", "姓名", "班级", "日期"], pic)
+        data = self.call("import-template",sample,"--name","文本框","--extract-cover")
+        self.assertEqual(data["status"],"partial")
+        self.assertEqual(data["cover"]["status"],"skipped")
+        self.assertIn("txbxContent", data["cover"]["unsupported"])
 
     def test_partial_no_cover_publication(self):
         sample = self.sample_with_cover(["项目名称：测试","姓名：示例","学院：某学院","日期：昨天"])

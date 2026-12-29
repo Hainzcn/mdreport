@@ -8,7 +8,7 @@ description: 用 Markdown 撰写和维护中文报告，按模板程序化生成
 ## 先按任务选入口
 
 - **复用旧报告的样式**按[模板维护](references/templates.md#首次导入)预览映射和匿名试排，区分项目模板与个人预设。仅用户要求设为常用默认时运行 `set-default`。
-- **空白封面或带封面报告**按[封面指南](references/covers.md)操作。独立空白封面用 `cover --template course --blank -o "封面.docx"`。按次装入报告用 `--cover` 或 `--cover-template "user:校内"`，也可在项目中配置 `cover`。复用旧报告的封面时先用 `import-template --extract-cover --review` 查看留存预览。检查 `summary.cover_ready`。导入成功后按 `cover-values.yaml` 的占位词注释填写，分享前检查图片和填写内容。
+- **空白封面或带封面报告**按[封面指南](references/covers.md)操作。独立空白封面用 `cover --template course --blank -o "封面.docx"`。按次装入报告用 `--cover` 或 `--cover-template "user:校内"`，也可在项目中配置 `cover`。复用旧报告的封面时先用 `import-template --extract-cover --review` 查看留存预览。检查 `summary.cover_ready`，按 `cover.signature_fields` 核对署名条目和顺序。导入成功后按 `cover-values.yaml` 的占位词注释填写，分享前检查图片和填写内容。
 - **仅转换**直接 `build`，保留原文和资源。影响导出的语法问题另行说明。
 - **仅检查**用 `check` 报告位置和原因，不改稿、不导出。
 - **局部修改或润色**只处理指定范围，按需查[中文表达](references/language.md)的相关段落，保留事实、限定条件、数据、单位、公式、引用和结构。
