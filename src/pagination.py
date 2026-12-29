@@ -139,6 +139,13 @@ def _spacing_issues(rows, layout, options):
             continue
         last = n == len(rows)
         threshold = options["last_page_blank_ratio" if last else "bottom_blank_ratio"]
+        figure = None
+        if not last and rows[n]["first"] == "figure" and n not in breaks and not rows[n]["skip"]:
+            # Only a matched image near the top, not vector borders or background art.
+            figure = next((f for f in layout.get("figure_sizes", []) if f.get("page") == n+1
+                           and f.get("block_bottom_pt") and f["bbox_pt"][1] < rows[n]["body_pt"][1]+35), None)
+            if figure:
+                threshold = min(threshold, options["figure_bottom_blank_ratio"])
         if ratio <= threshold:
             continue
         info = dict(page=n, bottom_blank_ratio=ratio, threshold=threshold,
@@ -166,6 +173,26 @@ def _spacing_issues(rows, layout, options):
                 hint = {"figure": "核对下页图片与题注的高度及同页要求。",
                         "table": "核对下页表格高度及整表同页设置。",
                         "heading": "核对下页标题与后续段落的同页设置。"}.get(kind, "核对下页开头、分页符和段落同页设置。")
+            if figure:
+                free = ratio * (row["body_pt"][3] - row["body_pt"][1])
+                need = figure["block_bottom_pt"] - rows[n]["body_pt"][1]
+                deficit = max(0, need-free)
+                optimization = layout.get("review_settings", review_config.DEFAULTS)["optimization"]
+                safety = optimization["safety_pt"]
+                height = figure["bbox_pt"][3]-figure["bbox_pt"][1]
+                scale = max(0, 1-max(0, need+safety-free)/height)
+                info.update(remaining_height_pt=round(free, 1), next_block_required_height_pt=round(need, 1),
+                            deficit_pt=round(deficit, 1), suggested_scale_ratio=round(scale, 4))
+                hint = f"下页图片及题注实测约 {need:.1f} pt，本页余 {free:.1f} pt，缺口约 {deficit:.1f} pt。"
+                if 0 < scale < 1 and figure.get("adjustable"):
+                    hint += f"计入 {safety:g} pt 余量，预计需缩小 {1-scale:.1%}。"
+                    limit = optimization["max_change_ratio"]
+                    if figure["actual_height_cm"]*scale < figure["base_height_cm"]*(1-limit):
+                        hint += f"超过单图调整上限 {limit:.1%}，请考虑调整图文顺序。"
+                    else:
+                        hint += "可试排或调整图文顺序。"
+                else:
+                    hint += "请核对段间距、同页约束和图文顺序。"
             info.update(suggested_fix=hint)
             info["message"] += hint
         yield info
@@ -183,7 +210,7 @@ def _scan(page, body, limits=review_config.DEFAULTS["overflow"]):
     lines, pictures, excess = [], [], []
     paper = page.rect
 
-    def measure(box, kind, hanging=0):
+    def measure(box, kind, hanging=0, **context):
         # Physical clipping always matters. Give glyph metrics and hanging
         # punctuation some room at the text-area edge, never at the paper edge.
         hit = _overflow(box, paper, 0.5)
@@ -196,21 +223,32 @@ def _scan(page, body, limits=review_config.DEFAULTS["overflow"]):
             side, amount = hit
             boundary = (paper if region == "纸面" else body)["左上右下".index(side)]
             excess.append(dict(kind=kind, region=region, edge=side, excess_pt=amount,
-                               boundary_pt=round(boundary, 2), bbox_pt=[round(v, 1) for v in box]))
+                               boundary_pt=round(boundary, 2), bbox_pt=[round(v, 1) for v in box], **context))
         return in_body
 
     # Without an infinite clip MuPDF drops glyphs that cross the media box.
-    flags = pymupdf.TEXTFLAGS_DICT & ~(pymupdf.TEXT_MEDIABOX_CLIP | pymupdf.TEXT_PRESERVE_IMAGES)
-    blocks = page.get_text("dict", flags=flags, clip=pymupdf.INFINITE_RECT())["blocks"]
+    flags = pymupdf.TEXTFLAGS_RAWDICT & ~(pymupdf.TEXT_MEDIABOX_CLIP | pymupdf.TEXT_PRESERVE_IMAGES)
+    blocks = page.get_text("rawdict", flags=flags, clip=pymupdf.INFINITE_RECT())["blocks"]
     for block in blocks:
         for line in block.get("lines", []):
-            spans = line["spans"]
-            text = "".join(s["text"] for s in spans).strip()
+            glyphs = [(s,c) for s in line["spans"] for c in s["chars"]]
+            raw = "".join(c["c"] for _,c in glyphs)
+            text = raw.strip()
             if not text:
                 continue
-            box = pymupdf.Rect(line["bbox"]) * page.rotation_matrix
-            hanging = spans[-1]["size"] if text[-1] in "。，、！？：；”）》.,;!?" else 0
-            if measure(box, "文字", hanging):
+            trimmed = raw != raw.rstrip()
+            box = pymupdf.Rect(line["bbox"])
+            if trimmed:
+                while glyphs and glyphs[-1][1]["c"].isspace():
+                    glyphs.pop()
+                box = pymupdf.Rect()
+                for _, char in glyphs:
+                    box |= pymupdf.Rect(char["bbox"])
+            box *= page.rotation_matrix
+            span = glyphs[-1][0]
+            hanging = span["size"] if text[-1] in "。，、！？：；”）》】］」』.,;!?" else 0
+            kind = "math" if "math" in span["font"].lower() else "text"
+            if measure(box, "文字", hanging, tail_text=text[-22:], span_type=kind, trailing_space_trimmed=trimmed):
                 lines.append((box, text))
     lines.sort(key=lambda pair: (pair[0].y0, pair[0].x0))
     for image in page.get_image_info():
@@ -521,7 +559,7 @@ def _table_evidence(layout, pages):
                                 break
                             if k+1 < len(items) and value.startswith(part):
                                 end, tail = items[k+1]
-                                if (part+tail == value and (ORPHAN.fullmatch(tail) or tail in (")", "】", "》"))
+                                if (part+tail == value and ((ORPHAN.fullmatch(tail) and tail not in ("是", "否")) or tail in (")", "】", "》"))
                                         and r.height*.55 < end.y0-r.y0 < r.height*2):
                                     fragments[j] = matched[j] = r | end
                                     break
@@ -632,10 +670,13 @@ def inspect_pages(doc, layout):
             objects.append(dict(kind="title", text=layout["report_title"]))
         for kind, names in (("heading", headings), ("figure_caption", captions), ("table_caption", tables)):
             objects.extend(dict(kind=kind, text=text) for text in names.values())
+    limits = settings["overflow"]
+    if layout.get("render_engine") == "LibreOffice":
+        limits = dict(limits, text_pt=limits.get("libreoffice_text_pt", limits["text_pt"]))
     for page in doc:
         n = page.number + 1
         body = _body(page, layout)
-        lines, pictures, overflows = _scan(page, body, settings["overflow"])
+        lines, pictures, overflows = _scan(page, body, limits)
         if pending:
             formula_lines = _separate_labels(page, lines, pending)
             issues.extend(_equation_rows(formula_lines, body, n, pending, measurements, settings["equations"]))
@@ -658,7 +699,7 @@ def inspect_pages(doc, layout):
         # Word list counters are present in the PDF but absent in DOCX text.
         start = text
         if first == "heading":
-            start = re.sub(r"^(?:[一二三四五六七八九十百]+、|\d+(?:\.\d+){1,2})", "", text)
+            start = re.sub(r"^(?:[一二三四五六七八九十百]+、|\d+(?:\.\d+){1,2}|\d+\.)", "", text)
         for obj in page.get_image_info():
             box = pymupdf.Rect(obj["bbox"]) * page.rotation_matrix
             if box.intersects(body):
@@ -670,11 +711,13 @@ def inspect_pages(doc, layout):
                          landscape=page.rect.width > page.rect.height, first=first,
                          heading=_key(heading) if first == "heading" else "",
                          start=start[:24], end=text[-24:],
-                         references=n == len(doc) and _reference_continuation(
+                         references=n == len(doc) and layout.get("bibliography_at_end", True) and _reference_continuation(
                              previous_lines, lines, layout.get("bibliography_text"))))
         for excess in overflows:
             if n > layout.get("cover_pages", 0):
                 _locate(excess, lines, layout)
+            else:
+                excess.pop("tail_text", None)
             clipped = excess["region"] == "纸面"
             msg = "{kind}超出{region}{edge}侧约 {excess_pt} pt，请核对边距、列宽或长行。".format(**excess)
             issues.append(dict(page=n, code="W309" if clipped else "W307", message=msg,
@@ -705,9 +748,9 @@ def inspect_pages(doc, layout):
                     issues.append(dict(page=n, related_page=n-1, code="W305", message=msg, label=name))
         previous_images, previous_lines = pictures, lines
     layout["bottom_blank_ratios"] = [r["bottom_blank_ratio"] for r in rows]
-    issues.extend(_spacing_issues(rows, layout, space))
     if layout.get("figure_sizes"):
         _locate_figures(layout["figure_sizes"], placed, rows)
+    issues.extend(_spacing_issues(rows, layout, space))
     protected = {**_break_pages(rows, layout), **_semantic_pages(rows, layout)}
     for n, row in enumerate(rows, 1):
         if row["references"] or row["skip"]:

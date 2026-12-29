@@ -5,12 +5,13 @@ from copy import deepcopy
 
 DEFAULTS = {
     "quality": "auto", "pages_per_sheet": 8, "page_number_corner": "left",
-    "whitespace": dict(enabled=True, bottom_blank_ratio=0.55, severe_blank_ratio=0.75,
+    "whitespace": dict(enabled=True, bottom_blank_ratio=0.55, figure_bottom_blank_ratio=0.30, severe_blank_ratio=0.75,
                        last_page_blank_ratio=0.75, check_first_page=True, check_single_page=False,
                        ignore_cover=True, ignore_toc=True, downgrade_explicit_breaks=True),
     "equations": dict(center_offset_pt=5, right_offset_pt=3, min_gap_pt=5),
-    "overflow": dict(text_pt=4, object_pt=2),
-    "table": dict(enabled=True, warning_lines=2, severe_lines=3, severe_wrapped_cells=3, ignore_manual_breaks=True),
+    "overflow": dict(text_pt=4, libreoffice_text_pt=6, object_pt=2),
+    "table": dict(enabled=True, warning_lines=2, severe_lines=3, severe_wrapped_cells=3, ignore_manual_breaks=True,
+                  relax_two_line_prose=True),
     "optimization": dict(max_change_ratio=.15, max_trials=3, safety_pt=8),
     "severity": {},
 }
@@ -40,6 +41,15 @@ def resolve(*layers):
     settings = deepcopy(DEFAULTS)
     for layer in layers:
         settings = merge(settings, layer)
+    # Older explicit thresholds covered all objects and both renderers.
+    for group, old, new in (("whitespace", "bottom_blank_ratio", "figure_bottom_blank_ratio"),
+                            ("overflow", "text_pt", "libreoffice_text_pt")):
+        for layer in reversed(layers):
+            if new in layer.get(group, {}):
+                break
+            if old in layer.get(group, {}):
+                settings[group][new] = settings[group][old]
+                break
     if type(settings["pages_per_sheet"]) is not int or not 1 <= settings["pages_per_sheet"] <= 8:
         raise ValueError("review.pages_per_sheet 请填写 1 至 8 之间的整数")
     if settings["page_number_corner"] not in ("left", "right"):
@@ -63,6 +73,8 @@ def resolve(*layers):
             elif type(value) not in (int, float) or not 0 <= value < math.inf:
                 raise ValueError(f"{path} 请填写非负的磅数")
     t = settings["table"]
+    if not any("severe_lines" in layer.get("table", {}) for layer in layers):
+        t["severe_lines"] = max(t["severe_lines"], t["warning_lines"]+1)
     if not 2 <= t["warning_lines"] < t["severe_lines"]:
         raise ValueError("review.table 要求 2 ≤ warning_lines < severe_lines")
     space = settings["whitespace"]

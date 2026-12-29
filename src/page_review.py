@@ -309,13 +309,34 @@ def make_previews(doc, directory: Path, requested, layout=None, *, index=None):
     report["context_pages"] = sorted(context)
     visible = pending | context
     images = [s for s in overviews if any(n in visible for n in range(s["first_page"], s["last_page"]+1))]
+    # Keep every requested page and overview. Prefer severe or varied evidence
+    # to repeated crops of the same overflow on a single page.
+    candidates = []
+    eligible = 0
     for d in details:
-        if d["page"] in pending:
-            images.extend(d["crops"])
-        if d["page"] in pending or d["page"] in paired or d["page"] in requested:
+        n = d["page"]
+        if n in requested:
             images.append(d)
+        if n in requested or n in pending or n in paired:
+            eligible += 1
+        if n in pending:
+            eligible += len(d["crops"])
+            seen = set()
+            for crop in d["crops"]:
+                code = crop["code"]
+                if code in seen:
+                    continue
+                seen.add(code)
+                rank = 0 if code in ("W309", "W310", "W317", "W322") else 2 if code == "W307" else 1
+                candidates.append((rank, crop))
+        if (n in pending or n in paired) and n not in requested:
+            candidates.append((3 if d["crops"] else 1, d))
     images = list({i["path"]: i for i in images}.values())
-    report.update(recommended_images_to_view=list(dict.fromkeys(i["path"] for i in images)),
+    images.extend(item for _, item in sorted(candidates, key=lambda pair: pair[0])[:max(0, 20-len(images))])
+    all_details = sum(1 + len(d["crops"]) for d in details)
+    report.update(recommended_images_to_view=[i["path"] for i in images],
+                  recommended_truncated=eligible > sum("first_page" not in i for i in images),
+                  all_issue_images_count=all_details,
                   quality=layout.get("review_quality", "auto"), pending_images=len(images),
                   pending_pixels=sum(i["pixels"] for i in images),
                   elapsed_seconds=round(time.monotonic()-started, 3))

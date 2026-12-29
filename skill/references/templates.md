@@ -34,6 +34,7 @@ toc_depth: 3
 
 - Markdown 的 `build` 和 `check` 只查原稿目录。指定 `--project 目录` 后只查该目录。不会向上搜索。`check 报告.docx` 不加载项目设置。命令行和 JSON 中的 `project_config` 会显示已加载的路径。
 - `profile` 接受内置名、项目模板名、个人预设名或 YAML 路径。样式、分页、图宽和复核偏好仍放在该模板中。旧版同名文件仅定义排版模板时继续用 `--profile mdreport.yaml` 显式选择。
+- `toc_fallback: libreoffice` 在自动页码缓存无法使用 Word 时生成兼容目录，默认 `pending` 保留待更新的空域。`bibliography_position: end` 将文献放在文末，默认 `before_appendix` 放在首个附录前。命令行同名选项优先，参见[目录和文献](publishing.md)。
 - `bibliography` 可写单个路径或路径列表。`csl` 需要配套文献库。项目文件中的相对路径从文件所在目录解析。命令行的 `--bibliography` 会替换整个文献库列表，`--csl` 单独覆盖样式，两者仍相对 Markdown 解析。
 - `toc_depth` 接受 1～6，单独设置即启用目录，`toc: false` 可关闭。构建时 `--toc` 或 `--toc-depth 2` 可开启目录，`--no-toc` 可关闭。源稿检查不生成目录。
 - 跳过本次项目设置用 `--no-project-config`。配置无效时按 E201 修正。自动选用的模板须有现成的参考文档，不会自动执行额外的 Pandoc 参数或自定义读取器。确需这些功能时，检查模板及继承链后显式传入 `--profile`。
@@ -88,13 +89,18 @@ extends: default
 review:
   whitespace:
     bottom_blank_ratio: 0.45
+    figure_bottom_blank_ratio: 0.30
     severe_blank_ratio: 0.75
     last_page_blank_ratio: 0.75
   equations: {center_offset_pt: 5, right_offset_pt: 3, min_gap_pt: 5}
-  overflow: {text_pt: 4, object_pt: 2}
+  overflow: {text_pt: 4, libreoffice_text_pt: 6, object_pt: 2}
 ~~~
 
-默认非末页阈值是 0.55。比例取 0～1，严重阈值不得低于普通阈值。`whitespace.enabled: false` 关闭 W320 和 W301，仍检查 W303。默认检查多页稿首页 `check_first_page`，跳过单页稿 `check_single_page: false`、可识别的封面 `ignore_cover` 和独立目录 `ignore_toc`，主动分页或分节按 `downgrade_explicit_breaks` 降为信息。`equations`、`overflow` 的单位均为磅。按告警码设 `review.severity`，如 `severity: {W320: info}`，可选 `default`、`warning`、`info`、`"off"`。仅支持版式告警，不通过降低级别代替实际复核。
+默认非末页阈值是 0.55。下一页顶部能定位到插图时，额外检查超过 0.30 的留白。旧配置若只设 `bottom_blank_ratio` 或 `text_pt`，图片或 LibreOffice 分别沿用该值。需要两种阈值时如上显式写出。
+
+`review.table.relax_two_line_prose` 默认为 `true`。自然折成两行、至少含六个汉字且未发现末行碎片的格子仍计入统计，免计入大量折行的格数阈值。设为 `false` 可恢复严格计数。可单独设置 `warning_lines: 3`，未指定的 `severe_lines` 自动提高至 4。末行碎片单独判定。
+
+留白比例取 0～1，严重阈值不得低于普通阈值。`whitespace.enabled: false` 关闭 W320 和 W301，仍检查 W303。默认检查多页稿首页 `check_first_page`，跳过单页稿 `check_single_page: false`、可识别的封面 `ignore_cover` 和独立目录 `ignore_toc`，主动分页或分节按 `downgrade_explicit_breaks` 降为信息。`equations`、`overflow` 的单位均为磅。按告警码设 `review.severity`，如 `severity: {W320: info}`，可选 `default`、`warning`、`info`、`"off"`。仅支持版式告警，不通过降低级别代替实际复核。
 
 ## 首次导入
 

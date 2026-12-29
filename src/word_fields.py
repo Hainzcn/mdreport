@@ -141,6 +141,7 @@ class WordFields:
     def heading(self, p, display):
         title = html.unescape("".join(re.findall(r'<[wm]:t(?:\s[^>]*)?>(.*?)</[wm]:t>', p)))
         number = display[:-len(title)].strip() if title and display.endswith(title) else ""
+        number = number.rstrip(".、")
         anchor = ANCHOR.search(p)
         if anchor:
             self.targets[anchor[1]] = ("heading", anchor[1], title, number)
@@ -301,10 +302,12 @@ class WordFields:
                 # A citation cluster shares one set of brackets.
                 switch = r" \r \# 0"
             elif kind == "heading":
-                section = re.fullmatch(r'(\d+(?:\.\d+)*)(\s*[章节])', label)
-                if number and (mode == "number" or (not mode and section and section[1] == number)):
-                    switch, title = r" \w", number
-                    tail = run(section[2]) if section else ""
+                section = references_index.SECTION.fullmatch(label)
+                if number and (mode == "number" or (not mode and section)):
+                    # Word keeps the Chinese separator “、” after F9 unless \t is set.
+                    switch = r" \w" if number[0].isdigit() else r" \w \t"
+                    title = number
+                    tail = run(section[2]) if section and section[2] else ""
                 elif mode not in ("title", "auto") and label != title:
                     return m[0]
             elif kind == "caption" and not mode and references_index.NUMBER.fullmatch(label) and label[0] == title[0]:

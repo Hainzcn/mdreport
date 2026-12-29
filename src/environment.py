@@ -1,5 +1,6 @@
 """Discover Office, then verify the selected engine on an isolated DOCX."""
 import os
+import sys
 import subprocess
 import zipfile
 from pathlib import Path
@@ -68,7 +69,10 @@ def inspect(mode="auto", *, inventory=False):
         item = engines[name] = dict(detected=detected, verified=False, detail="未发现")
         if not found:
             if detected:
-                item["detail"] = "缺少 pywin32，请运行 python -m pip install pywin32"
+                argv = [sys.executable, "-m", "pip", "install", "pywin32"]
+                command = "& '" + sys.executable.replace("'", "''") + "' -m pip install pywin32"
+                item.update(repair_argv=argv, detail="已检测到 Microsoft Word，当前 Python 缺少 pywin32。"
+                            "启用原生目录填充和排版请在 PowerShell 运行 " + command)
             continue
         if selected:
             item.update(detail="已发现，未试导出", path=found)

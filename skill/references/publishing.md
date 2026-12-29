@@ -10,7 +10,7 @@
 
 - `word` 表示已从 Word 的临时副本取回目录域结果并核对书签及页码。
 - `pending` 表示域尚未填充，包括指定 `off` 或 Word 不可用的情况。W409 时在 Word 中按 Ctrl+A、F9，选择更新整个目录并保存。此时请从 Markdown 用 `build --toc --pdf` 输出 PDF，不要单独转换空域 DOCX。
-- `compatibility` 仅在显式选用 `--page-cache libreoffice` 时出现。脚本生成兼容目录项，页码由 LibreOffice 测量。未获用户要求时不要切换到此模式。
+- `compatibility` 表示使用兼容目录项。可显式指定 `--page-cache libreoffice`，也可保留自动缓存并加 `--toc-fallback libreoffice`，在环境检测选中 LibreOffice 或自动模式下 Word 填充失败时启用。默认回退策略为 `pending`。页码测量可能失败，请检查 `summary.toc_populated`。
 
 Windows 默认复用更新目录及页码的 Word 实例，重新打开回填后的 DOCX，以打印质量导出带标题书签的 PDF。预览和交付共用这份 PDF。独立 pdf 命令只读打开临时副本。自动模式下 Word 不可用时尝试 LibreOffice。用 `--renderer` 控制 PDF 引擎，用 `--page-cache` 控制 DOCX 页码来源。显式使用 `--page-cache libreoffice` 时同步使用 LibreOffice 渲染，不能与 `--renderer word` 合用。即使 PDF 目录完整，也须单独确认 DOCX 的目录状态。
 
@@ -45,7 +45,7 @@ python ./scripts/mdreport.py sync 报告.md --caption-number-mode auto -o 报告
 $v=s/t$<!--mdr:id=速度公式-->
 ~~~
 
-- `[](#sec-result)` 引用标题文字，`[](#sec-result){.number}` 引用章节编号，`[](#sec-result){.page}` 引用页码。编号章节也可用 `[4.7 节](#sec-result)`，与目标编号一致时编号随目标更新。
+- `[](#sec-result)` 引用标题文字，`[](#sec-result){.number}` 引用章节编号，`[](#sec-result){.page}` 引用页码。编号章节也可用 `[4.7 节](#sec-result)`，`[4.7](#sec-result)` 也可。`check` 对过期编号报 W124，`sync` 可同步。导出时按实际编号生成 Word 全上下文编号域 `REF … \w \h`，保留“节”或“章”。用 `.literal` 保留固定文字。
 - `[图 1](#速度曲线)` 和 `[表 1](#测量结果)` 生成带跳转的 REF 域。图表指定文字通常保留超链接。
 - 独占一段的 `$v=s/t$<!--mdr:id=速度公式-->` 使用可编辑公式和带括号的 `SEQ 公式` 编号。默认连续编号，`--caption-numbering chapter` 在编号章内生成 (1-1)、(1-2)、(2-1)。未标识的独立公式不编号。
 - `[式(1)](#速度公式)` 显示“式(1)”，`[速度公式](#速度公式)` 显示“速度公式(1)”。括号和数字来自指向编号书签的原生 REF 域，带 `\h` 开关并保持正文样式。按住 Ctrl 单击正文中的编号可跳转，说明文字和公式右侧的编号不作为跳转入口。需要固定文字链接时显式使用 `[自定文字](#目标){.literal}`。Word 中改动顺序后全选并更新域，前向引用可能需要再更新一次。
@@ -60,7 +60,14 @@ $v=s/t$<!--mdr:id=速度公式-->
 python "./scripts/mdreport.py" build "D:/项目/报告.md" --toc --bibliography "资料/文献.bib" --agent --review
 ~~~
 
-Pandoc citeproc 决定条目、内容与顺序。默认采用随包的顺序编码 CSL，文末使用独立的 Word `[1]` 列表，单引用“编号项 → 段落编号”对应的 `REF _Ref… \r \h` 域，含方括号，可 Ctrl+单击跳转。合引 `[2, 3]` 共享一对括号，各数字使用独立 REF 域。复引指向原条目。另行指定作者年份制 CSL 时保留原有格式。数值 CSL 应输出连续的 `[1] ` 或 `1. ` 前缀与逐条可跳转的引文数字，避免压缩成无独立链接的范围。
+默认将文献和标题一起放到首个一级附录前，未找到附录时置于文末。`--bibliography-position end` 可指定文末，项目 `mdreport.yaml` 也可设 `bibliography_position: end` 或 `before_appendix`。如需精确定位，可单独写一次以下空块，优先于位置设置，标题自动生成。
+
+~~~markdown
+::: {#refs}
+:::
+~~~
+
+Pandoc citeproc 决定条目、内容与顺序。默认采用随包的顺序编码 CSL，文献使用独立的 Word `[1]` 列表，单引用“编号项 → 段落编号”对应的 `REF _Ref… \r \h` 域，含方括号，可 Ctrl+单击跳转。合引 `[2, 3]` 共享一对括号，各数字使用独立 REF 域。复引指向原条目。另行指定作者年份制 CSL 时保留原有格式。数值 CSL 应输出连续的 `[1] ` 或 `1. ` 前缀与逐条可跳转的引文数字，避免压缩成无独立链接的范围。
 
 缺失的键要向来源核实。未指定文献库时不检索或补造文献。用 `check` 并带上相同文献参数检查，交付时保留原始文献库和自定义 CSL。
 

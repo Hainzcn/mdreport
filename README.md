@@ -155,6 +155,8 @@ Word 标题一到三级共用一套原生多级列表。正文中的有序列表
 | `#### 全程计算` | 标题三 | 2.2.1 全程计算 |
 | `## 附录 A　复算步骤 {-}` | 标题一 | 附录 A　复算步骤 |
 
+模板设置 `numbering: {level1_style: arabic}` 时，标题一使用“1. 标题”，二、三级仍使用“1.1”和“1.1.1”。默认 `chinese` 使用“一、标题”。
+
 用 `{.unnumbered}` 或简写 `{-}` 让当前标题免编号。它保留标题样式、书签和目录项，不消耗同级序号，下级标题也不会误接上一章的编号。摘要、附录、参考文献、致谢和目录等标题一默认免编号，可用 `{.numbered}` 覆盖。编号子标题需要有编号的上级。详见 [输入约定](skill/references/syntax.md)。
 
 旧稿中符合当前序号的“一、”“1.”等手写前缀可自动迁移为列表编号。例如第二章下的“1. 采集”会显示为“2.1 采集”。免编号名单中的标题一会去掉可识别的旧序号。如果要保留手写编号，给该标题加 `{-}`，或在项目中设置 `numbering.enabled: false`。源文件保持原样。
@@ -221,10 +223,11 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 
 - `--toc` 插入一个空的原生 `TOC \o "1-3" \h \z \u` 域。`--toc-depth 2` 只收录前两级。默认由 Microsoft Word 更新整个目录并重新分页。工具核对目标后，从临时副本取回 Word 生成的显示内容、目录书签和页码域，保留原稿中的公式、图表、样式和其他引用。
 - `page_cache.toc` 为 `word` 表示 Word 已生成目录，`pending` 表示空域待更新。若 Word 不可用或核对失败，报告 W409。请在 Word 中按 Ctrl+A、F9，选择更新整个目录并保存。此时仍可用 `build --toc --pdf` 生成带目录的 PDF，PDF 预览不能证明 Word 目录已填充。
+- `summary.toc_state` 表示目录模式。启用目录时检查 `summary.toc_populated`，缺少目录或页码缓存时 `summary.docx_ready_as_is` 为假。`--toc-fallback libreoffice` 可让自动页码缓存优先尝试 Word，失败后用兼容目录。缺少 pywin32 时，`doctor --json` 提供当前解释器的 `repair_argv`。
 - 显式选择 `--page-cache libreoffice` 时保留旧的兼容方式，脚本预填目录项，LibreOffice 提供页码，标记为 `compatibility`。需要原生 Word 结果时请使用默认模式或 `--page-cache word`。
-- `## 实验结果 {#results}` 可用 `[](#results)` 引用标题文字、`[](#results){.number}` 引用章节编号、`[](#results){.page}` 引用页码。图表和带标识的独立公式使用 SEQ 计数，正文通过 REF 跳转并更新。自定文字可用 `[指定文字](#results){.literal}` 固定。
+- `## 实验结果 {#results}` 可用 `[](#results)` 引用标题文字、`[](#results){.number}` 引用章节编号、`[](#results){.page}` 引用页码。`[4.5 节](#results)` 这类过期编号由 W124 提示，`sync` 可同步，导出使用当前实际编号。图表和带标识的独立公式使用 SEQ 计数，正文通过 REF 跳转并更新。自定文字可用 `[指定文字](#results){.literal}` 固定。
 - 在 Word 中修改后，全选更新域、更新整个目录，再检查前向引用。需要时再次更新域。保存重开后可用 `check 报告.docx` 检查失效书签。
-- `[@key]`、`[@first; @second]` 使用本地文献库。默认顺序编码 CSL 配合 Word 原生 `[1]` 列表与正文 REF。支持自定义 CSL，作者年份制保持原有格式。文献库和 CSL 相对 Markdown 文件解析。
+- `[@key]`、`[@first; @second]` 使用本地文献库。默认顺序编码 CSL 配合 Word 原生 `[1]` 列表与正文 REF。支持自定义 CSL，作者年份制保持原有格式。文献库和 CSL 相对 Markdown 文件解析。文献默认放在首个附录前，可用 `--bibliography-position end` 指定文末，或用独立的 `::: {#refs}` 空块指定位置。
 - `features` 给出目录项、文档内链接、参考文献段落和节数。详见 [长报告语法](skill/references/publishing.md)。
 
 ## 视觉复核
@@ -235,12 +238,12 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 
 总览和高清图在每页左上角显示常规字重的页码。**绿色数字**表示该页没有触发自动分页警告，**红底白字**表示需重点查看。两种标记均只写入 PNG，交付文件不加标记。要额外查看某几页的高清图，可用 `--review-pages 1,3`。
 
-- **W320** 在非末页的版心底部留白超过 55% 时提示，超过 75% 提高优先级。对照 `page` 和 `related_page` 检查下页开头的图片、表格和段落。识别到主动分页或分节时默认降为信息，独立封面与目录页可识别时跳过。见[调整留白与告警](#调整留白与告警)。
+- **W320** 普通非末页留白超过 55% 时提示，下页顶部有可定位插图时默认降至 30%，同时给出剩余高度、图块高度、缺口和预计缩放比例，超过 75% 提高优先级。对照 `page` 和 `related_page` 检查下页开头的图片、表格和段落。识别到主动分页或分节时默认降为信息，独立封面与目录页可识别时跳过。见[调整留白与告警](#调整留白与告警)。
 - **W301** 在多页文档的末页版心底部留白超过 75% 时提示。单页短稿默认跳过。对照前一页和末页总览，识别到文献自然续排、主动分页或分节时降为信息。
 - **W303** 提示正文区域疑似空白。优先使用模板页边距，纸张尺寸无法对应时忽略顶部和底部各约 7.5%。
 - **W305** 提示图与图题跨页。对照 `page` 和 `related_page`，两页都生成高清图。通过 DOCX 的题注文字匹配下一页页首和上一页的图像位置。
 - **W306 / W308** 提示页尾标题或表题下未发现正文、图片或表格。使用 DOCX 段落样式、PDF 书签和渲染位置，排除页脚页码。
-- **W309 / W307** 分别表示超出纸面和超出版心，预览使用红框和橙框。先排查疑似裁切的 W309。同页多处越界分别输出局部图。W307 局部图中蓝色虚线标出版心边界，W309 红线标出纸面边界。JSON 给出 `priority`、`kind`、`region`、`edge`、`excess_pt` 和 `bbox_pt`。坐标原点为左上角，单位为磅。可定位时附附近文字和源行。
+- **W309 / W307** 分别表示超出纸面和超出版心，预览使用红框和橙框。先排查疑似裁切的 W309。同页多处越界分别输出局部图。文字越界附 `tail_text`、末尾字体推断的 `span_type` 及 `trailing_space_trimmed`。普通文字默认容差 4 pt，LibreOffice 默认 6 pt。W307 局部图中蓝色虚线标出版心边界，W309 红线标出纸面边界。JSON 给出 `priority`、`kind`、`region`、`edge`、`excess_pt` 和 `bbox_pt`。坐标原点为左上角，单位为磅。可定位时附附近文字和源行。
 - **W310** 表示公式预计无法放入单元格，提供表号、行列、所需与分配宽度。公式文字可唯一定位时裁剪所在行与相邻行。仅定位到页时回退至高清整页。没有可靠页码时按表号查总览，再用 `--review-pages` 放大。
 - **公式编号** 将 `$v=s/t$<!--mdr:id=速度公式-->` 独占一段，正文写 `[式(1)](#速度公式)` 或 `[速度公式](#速度公式)`。公式使用当前节的居中制表位，编号使用右对齐制表位，长公式预留不足时另行排号。编号使用 SEQ，引用使用带 `\h` 的 REF 域，正文中的编号可跳转并保持正文样式。按章编号与图表共用 `--caption-numbering chapter`。`--review` 在 `review.equations` 返回实测偏差，W314 附局部图，W315 表示无法定位。
 - **内部链接** 由 `build` 和 `check 成品.docx` 共用同一统计逻辑。统计正文 XML 中的书签超链接及 REF、PAGEREF 域。目录内的页码域随目录链接只计一次，仍检查目标书签。`fields` 包含其他域，不能当作链接数。
@@ -248,13 +251,13 @@ python src/mdreport.py build tests/fixtures/publishing.md --profile academic --t
 - **题目试排** 可用 `python src/mdreport.py build report.md --fit-title --agent`。额外调用一次所选渲染引擎 并用 PyMuPDF 检测孤字，按半磅调整，最多缩小 2 磅。显式字号和手动换行优先。自动开启最终预览，仍有孤字时保留 W311。试排失败时保留原字号并提示 W407。
 - **配置建议** W311 可测得字号时、W312 受可放宽的配置上限限制时，输出可合并的 `suggested_yaml` 片段。I117 列出项目模板、同名 YAML 和以 profile 或 mdreport 为独立后缀的配置候选。传入 `--profile` 后不再推荐。
 - **W311** 提示题目末行孤立的汉字，排除显式换行。可在继承 `default` 的项目配置里设置 `styles.title_size_pt: 20`，允许半磅值。省略时保留模板字号。
-- **W321 / W322** 按 Word 表格渲染后的自然折行判级。任一格两行建议精简。任一格至少三行或同表至少三格折行，须查看独立高清图，按权限精简和复核。行列从 1 开始，含表头。两行黄框，三行及以上红框。W317 紫色 F 表示短公式同排风险。同表同页的 W317 和 W322 共享高清图，按 `review.table_review.tables[].pages` 逐页核对，未定位的风险格见 `unlocated`。主动断行按最长一段计算。相邻单元格在 PDF 中被拼接时，结合字形坐标、列界和原文拆分。行内公式随正文统计，堆叠公式和行界不清的多行内容保留人工核对。见 `review.table_review` 的测量覆盖率和未知原因。合并格、复杂公式或文本无法对应时请人工核对。
+- **W321 / W322** 按 Word 表格渲染后的自然折行判级。两行说明文字通常只提示。任一格至少三行、同表至少三格数据折行或检测到单位等末行碎片，须查看独立高清图，按权限精简和复核。行列从 1 开始，含表头。两行黄框，三行及以上红框。W317 紫色 F 表示短公式同排风险。同表同页的 W317 和 W322 共享高清图，按 `review.table_review.tables[].pages` 逐页核对，未定位的风险格见 `unlocated`。主动断行按最长一段计算。相邻单元格在 PDF 中被拼接时，结合字形坐标、列界和原文拆分。行内公式随正文统计，堆叠公式和行界不清的多行内容保留人工核对。见 `review.table_review` 的测量覆盖率和未知原因。合并格、复杂公式或文本无法对应时请人工核对。
 - **W312** 提示图片受限，提供图号、源行、请求和实际宽度以及限制来源。`figure.landscape_max_width_cm` 和 `figure.portrait_max_width_cm` 分别覆盖横向节与纵向节的上限，默认沿用 `figure.max_width_cm`。
 - **W116** 表示有引用键但未指定文献库。检查同目录的 BibTeX、CSL JSON 匹配数量和 CSL 候选，按需指定 `--bibliography` 和 `--csl`。不会自动选取或加载候选文件用于排版。
 - 同页可有多条诊断。`review.flagged_pages` 列出红底页码，`review.details[].codes` 给出高清页对应的编号。自定义页框、特别浅的内容、多栏、分节或 PDF 文字无法提取时可能误报或漏报。
 - `review: ready` 和 `review: warnings` 表示预览可查看。仍需实际检查分页、图题分离、表格越界等问题。LibreOffice 和 Word 的分页可能不同。普通构建不改源稿。
 
-本次预览和详细日志位于实际输出文件旁的 `.mdreport/<文档名>/run-<唯一标识>/`。每次构建使用独立目录，保留 `build.json` 和本次生成的 PNG。临时 PDF 和渲染器工作目录会被清理。只认本次输出的路径，旧成品不会被当作转换结果。日志和图片可能含原文与本机路径，交付时按需选择。
+本次预览和详细日志位于请求路径旁的 `.mdreport/<请求主名>/run-<唯一标识>/`。W302 占用另存时 `summary.output_redirected` 为真，`requested_output` 记录请求路径，`output_docx` 和 `output_pdf` 记录本次成品。后续复核、优化和清理沿用原 `-o`。每次构建使用独立目录，保留 `build.json` 和本次生成的 PNG。临时 PDF 和渲染器工作目录会被清理。只认本次输出的路径，旧成品不会被当作转换结果。日志和图片可能含原文与本机路径，交付时按需选择。
 
 ### 增量复核
 
@@ -290,7 +293,7 @@ python src/mdreport.py clean report.md --keep-runs 3
 
 ### 机器可读诊断
 
-`build.json` 和构建、检查 JSON 采用 `schema_version: 1`。`summary` 汇总 `errors`、`warnings`、`infos`、`actionable_warnings`。缺图、重复标识和未解析引用分别计入 `missing_images`、`duplicate_anchors`、`unresolved_refs`，按出现次数统计。仅在 `checks_complete` 为真时把这些数值当作本次 Markdown 检查的完整结果。诊断按 `severity` 和 `actionable` 筛选，E101、E105 用 `subtype` 细分。需要定位时读取 `suggested_fix`、`artifact_path`（如有）。W314 的 `triggered_by` 列出越过阈值的测量项。`review.recommended_images_to_view` 汇总需看的总览、裁剪图和高清页。请单独核对 `review.status`。
+`build.json` 和构建、检查 JSON 采用 `schema_version: 1`。`summary` 汇总 `errors`、`warnings`、`infos`、`actionable_warnings`。缺图、重复标识和未解析引用分别计入 `missing_images`、`duplicate_anchors`、`unresolved_refs`，按出现次数统计。仅在 `checks_complete` 为真时把这些数值当作本次 Markdown 检查的完整结果。诊断按 `severity` 和 `actionable` 筛选，E101、E105 用 `subtype` 细分。需要定位时读取 `suggested_fix`、`artifact_path`（如有）。W314 的 `triggered_by` 列出越过阈值的测量项。`review.recommended_images_to_view` 优先保留总览和点名页，其余按每页每种诊断选代表图，常规上限为 20 张。`summary.recommended_truncated` 表示有省略，`all_issue_images_count` 统计高清页与裁剪图总数，所有图仍可从 `review.page_map` 找到。请单独核对 `review.status`。
 
 ## 命令行接口
 
@@ -338,6 +341,8 @@ python src/mdreport.py cover [--project <dir>] [--template course] [--blank] -o 
 | `--preflight` | Markdown 的 build、check | 同时检查题注、占位和转义，可分别用 `--check-captions`、`--check-placeholders`、`--check-escaping` |
 | `--check-escaping` | Markdown 的 build、check | 按原行提示公式分隔符和管线表疑点。可与 `--preflight` 合用，不重复报告 |
 | `--check-language` | Markdown 的 build、check | 只提示可见中文正文中的部分交互残留和相邻重复句 |
+| `--toc-fallback` | build | `pending` 保留空域，`libreoffice` 在自动缓存回退时写兼容目录 |
+| `--bibliography-position` | build、check、sync | `before_appendix` 默认放到附录前，`end` 放在文末，显式空块优先 |
 | `--page-cache` | build | `auto` 优先 Word，也可选 `word`、`libreoffice`、`off` |
 | `--agent` | build、check、pdf | 精简文本。构建时若同类源文件诊断超过 5 条，可在日志中查看完整列表 |
 | `--json` | 所有子命令 | 标准输出只返回一个 JSON 对象。与 `--agent` 互斥 |
@@ -456,6 +461,7 @@ python src/mdreport.py build report.md --profile report.yaml --review --agent
 |---|---|---|
 | `enabled` | `true` | 控制 W320 与 W301，保留 W303 |
 | `bottom_blank_ratio` | `0.55` | 非末页超过此值触发 W320 |
+| `figure_bottom_blank_ratio` | `0.30` | 下页首图可定位时额外检查。仅指定旧阈值时沿用旧阈值 |
 | `severe_blank_ratio` | `0.75` | 超过此值从 P2 提升为 P1，不能低于普通阈值 |
 | `last_page_blank_ratio` | `0.75` | 末页超过此值触发 W301 |
 | `check_first_page` / `check_single_page` | `true` / `false` | 分别检查多页文档首页和单页稿，单页稿沿用末页阈值 |
@@ -470,6 +476,8 @@ review:
   overflow: {text_pt: 4, object_pt: 2}
   severity: {W320: info, W301: "off"}
 ~~~
+
+表题 `表 1　结果<!--mdr:id=结果 cols=1,2-->` 将两列按 1 比 2 分配。默认 `review.table.relax_two_line_prose: true` 将至少六个汉字且无碎片的自然两行说明排除在严重折行格数之外。仅指定 `warning_lines: 3` 时自动采用 `severe_lines: 4`。
 
 `equations` 控制 W314 的公式中心偏差、编号右缘偏差和最小同排间距。`overflow` 控制 W307 的文字与其他对象越界容差，纸面裁切 W309 仍单独判断。磅数必须是非负有限数。`severity` 可逐项设为 `warning`、`info`、`"off"` 或 `default`，分别表示强制告警、仅提示、关闭、恢复内置判断。仅支持版式告警 W301、W303、W305～W312、W314、W315、W317～W323。W322 降为提示时仍保留高清证据。源文件错误和渲染失败仍会报告。
 

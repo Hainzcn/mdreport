@@ -40,6 +40,12 @@ def pandoc_args(lines, result):
                      for line in lines)
     args = ["--lua-filter", str(FILTER)] if use_filter else []
     args.extend(result.layout.get("citation_args", []))
+    if result.layout.get("citation_args"):
+        level = 2 if result.layout.get("shift_headings", True) else 1
+        if result.layout.get("bibliography_position") == "end":
+            level = 0
+        args.extend(["--metadata", f"mdreport-appendix-level={level}",
+                     "--lua-filter", str(FILTER.with_name("bibliography.lua"))])
     result.trace["publishing"] = dict(toc_depth=result.layout.get("toc_depth"), pandoc_args=args)
     return args
 

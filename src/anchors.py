@@ -2,6 +2,7 @@
 from collections import defaultdict
 import hashlib
 import html
+import math
 from pathlib import Path
 import re
 from urllib.parse import unquote
@@ -20,6 +21,7 @@ FORMULA = re.compile(r"(\${1,2})(?!\s)(?:\\.|[^$\\])+(?<!\s)\1")
 SPAN = re.compile(r"\[(.+)\]\{#([^\s{}]+)[^{}]*\}")
 LINK = re.compile(r"(?<![!\\])\[([^\[\]]*)\]\(\s*<?#([^<>\s)]+)>?\s*\)(\{[^}]*\})?")
 NUMBER = re.compile(r"(?:[图表]\s*(?:[A-Za-z\d]+[.-])?\d+|式\s*[(（]\s*(?:[A-Za-z\d]+[.-])?\d+\s*[)）])")
+SECTION = re.compile(r"(\d+(?:\.\d+){0,2}|[一二三四五六七八九十百千零]+)(\s*[章节])?")
 APPENDIX = re.compile(r"^(?:附录|Appendix)\s*([A-Z])(?=\s|[:：]|$)", re.I)
 
 
@@ -34,7 +36,7 @@ def attributes(comment):
     attrs = {}
     for token in comment.split():
         key, sep, value = token.partition("=")
-        if not sep or not value or key in attrs or key not in {"id","width","height",*checks.RELATIVE}:
+        if not sep or not value or key in attrs or key not in {"id","width","height","cols",*checks.RELATIVE}:
             raise ValueError("请检查重复、未知或空的 mdr 属性")
         attrs[key] = value
     key = attrs.pop("id", "")
@@ -42,7 +44,15 @@ def attributes(comment):
         raise ValueError("mdr:id 请以汉字或字母开头，仅使用汉字、字母、数字、短横线或下划线")
     if any(re.search(r"[{}#]", value) for value in attrs.values()):
         raise ValueError("mdr 图片属性不能含其他标识或花括号")
-    return key, "".join(f" {k}={v}" for k,v in attrs.items())
+    weights = None
+    if "cols" in attrs:
+        raw = attrs.pop("cols")
+        if not re.fullmatch(r"\d+(?:\.\d+)?(?:,\d+(?:\.\d+)?)*", raw):
+            raise ValueError("cols 请填写以半角逗号分隔的正数")
+        weights = list(map(float, raw.split(",")))
+        if not math.isfinite(sum(weights)) or min(weights) <= 0:
+            raise ValueError("cols 的列宽权重必须是有限正数")
+    return key, weights, "".join(f" {k}={v}" for k,v in attrs.items())
 
 
 def normalize(lines, masked, markers, result):
@@ -73,7 +83,7 @@ def normalize(lines, masked, markers, result):
             mark = MARKER.fullmatch(raw[pos:])
             if not mark:
                 raise ValueError("mdr 注释应完整且仅出现一次，放在对象行末")
-            key, attrs = attributes(mark[1])
+            key, weights, attrs = attributes(mark[1])
             text = before.strip()
             image = checks.IMAGE.fullmatch(text)
             caption_line = n
@@ -104,7 +114,9 @@ def normalize(lines, masked, markers, result):
                 raise ValueError("请在 mdr 对象后留空行")
             if caption_line != n:
                 lines[caption_line-1] = masked[caption_line-1] = ""
-            mapped[n] = dict(kind=kind, id=key, caption_line=caption_line)
+            if weights and kind != "表":
+                raise ValueError("cols 仅用于表题")
+            mapped[n] = dict(kind=kind, id=key, caption_line=caption_line, weights=weights)
             lines[i] = masked[i] = value
             result.layout["edited_lines"] = True
         except ValueError as exc:
@@ -139,14 +151,15 @@ def caption_number(match, chapter, appendix, auto, counters):
     return match[0], sequence, int(ordinal), False
 
 
-def chapters(info, cfg):
+def chapters(info, cfg, sections):
     numbers = heading_numbers.HeadingNumbers({}, cfg.get("numbering", {}))
     title = cfg.get("title_from_first_h1", True)
     for line, level, raw in info["headings"]:
         if title and level == 1:
             title = False
             continue
-        if level > 1 + bool(cfg.get("shift_headings", True)):
+        level = max(1, level-int(cfg.get("shift_headings", True)))
+        if level > 3:
             continue
         value = re.sub(r"\s*\{[^{}]+\}\s*$", "", raw).replace("**","").strip()
         flag = ""
@@ -154,7 +167,17 @@ def chapters(info, cfg):
             flag = "<!--mdreport:unnumbered-->"
         elif re.search(r"\{[^}]*(?:\.numbered|numbered=true)", raw):
             flag = "<!--mdreport:numbered-->"
-        numbers.apply(f"<w:p>{flag}<w:r><w:t>{html.escape(value)}</w:t></w:r></w:p>", 1, value)
+        numbers.apply(f"<w:p>{flag}<w:r><w:t>{html.escape(value)}</w:t></w:r></w:p>", level, value)
+        attrs = re.search(r"\{([^{}]+)\}\s*$", raw)
+        ident = checks.ID.search(attrs[1]) if attrs else None
+        key = ident[1] if ident else re.sub(r"[^\w.-]", "", value.lower().replace(" ", "-"))
+        if numbers.active[level-1]:
+            number = ".".join(map(str, numbers.counts[:level]))
+            if level == 1 and not numbers.arabic:
+                number = heading_numbers.chinese(numbers.counts[0])
+            sections.setdefault(key, (line, number))
+        if level != 1:
+            continue
         appendix = APPENDIX.match(value)
         yield line, (numbers.counts[0] if numbers.active[0] else None, appendix[1].upper() if appendix else None)
 
@@ -163,7 +186,8 @@ def index(info, cfg, result):
     opt = result.layout
     auto = opt["caption_number_mode"] == "auto"
     by_chapter = opt["caption_numbering"] == "chapter"
-    headers = dict(chapters(info, cfg)) if auto or by_chapter else {}
+    sections = {}
+    headers = dict(chapters(info, cfg, sections))
     markers = opt.get("markers", {})
     images = {r["line"]: r for r in opt["image_requests_all"] if r["standalone"]}
     targets, counters, changes = {}, {}, []
@@ -217,6 +241,10 @@ def index(info, cfg, result):
                         continue
                     if before not in opt.get("table_row_indexes", set()):
                         continue
+                elif marker.get("weights"):
+                    if len(marker["weights"]) != opt["table_column_counts"][after+1]:
+                        result.issue("E105", "cols 权重数量须与表格列数相同。", line=n, subtype="invalid_marker")
+                    opt.setdefault("table_weights", {})[after+1] = marker["weights"]
             elif n not in images:
                 before = adjacent(lines, i, -1)
                 if before is None or before+1 not in images or images[before+1]["caption"]:
@@ -259,6 +287,16 @@ def index(info, cfg, result):
             key = unquote(key)
             links[key].append(n)
             target = targets.get(key)
+            section = SECTION.fullmatch(label)
+            if (not target and key in sections and section
+                    and not (attrs and re.search(r"\.(?:page|title|literal)\b",attrs))):
+                definition, number = sections[key]
+                expected = number + (section[2] or "")
+                if label != expected:
+                    result.issue("W124", f"#{key} 定义于第 {definition} 行，建议改为 {expected}。",
+                                 line=n, identifier=key, definition_line=definition, suggested_label=expected)
+                    changes.append(dict(line=n, column=link.start(1)+1, before=label, after=expected, kind="link"))
+                continue
             if not target:
                 continue
             if not target["references"] or target["references"][-1] != n:

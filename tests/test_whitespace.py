@@ -40,7 +40,7 @@ class Preferences(unittest.TestCase):
         cfg = profile["review"]
         self.assertEqual(cfg["pages_per_sheet"], 5)
         self.assertEqual(cfg["whitespace"], dict(review_config.DEFAULTS["whitespace"], check_first_page=False,
-                                                 bottom_blank_ratio=.42, severe_blank_ratio=.65))
+                                                 bottom_blank_ratio=.42, figure_bottom_blank_ratio=.42, severe_blank_ratio=.65))
         self.assertEqual(cfg["severity"], {"W320":"default", "W307":"info", "W303":"info"})
         self.assertEqual(profile["user_config"], str(self.user.resolve()))
         self.assertEqual(profile["raw"]["reference"]["file"].name, "academic.docx")
@@ -55,7 +55,7 @@ class Preferences(unittest.TestCase):
         data = json.loads(stream.getvalue())
         self.assertEqual(status, 0)
         self.assertEqual(data["user_config"], str(self.user.resolve()))
-        self.assertEqual(data["review_settings"]["overflow"], {"object_pt": 6, "text_pt": 4})
+        self.assertEqual(data["review_settings"]["overflow"], {"object_pt": 6, "text_pt": 4, "libreoffice_text_pt": 6})
         self.assertEqual(data["mermaid_theme"], "forest")
         self.assertIn("colorful", data["mermaid_themes"])
 
@@ -208,6 +208,48 @@ class Space(unittest.TestCase):
             self.assertIn("表格", hit["suggested_fix"])
             self.layout["review_settings"] = review_config.resolve({"whitespace": {"check_first_page": False}})
             self.assertFalse(pagination.inspect_pages(doc, self.layout))
+
+    def test_figure_gap_and_compatibility(self):
+        from src import optimization
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=400, height=600)
+            page.draw_rect((70,60,330,375),color=None,fill=(0,0,0))
+            pix = page.get_pixmap(clip=(70,60,330,245))
+            second = doc.new_page(width=400,height=600)
+            second.insert_image((70,50,330,235),pixmap=pix)
+            second.insert_text((80,440),"Text")
+            fig = dict(id="f",line=5,figure="f",adjustable=True,section=1,
+                       actual_width_cm=260/optimization.PT,actual_height_cm=185/optimization.PT,
+                       base_height_cm=185/optimization.PT,max_height_cm=12)
+            self.layout.update(figure_sizes=[fig], review_settings=review_config.resolve())
+            issue, = pagination.inspect_pages(doc,self.layout)
+            self.assertEqual((issue["threshold"],issue["deficit_pt"]),(.30,10))
+            optimization.propose(issue,self.layout)
+            self.assertEqual(issue["recommended_order"],["A"])
+            self.assertAlmostEqual(issue["suggested_scale_ratio"],1-18/185,places=4)
+            self.layout["review_settings"] = review_config.resolve({"whitespace":{"bottom_blank_ratio":.55}})
+            self.assertEqual(pagination.inspect_pages(doc,self.layout),[])
+
+    def test_overflow_context_and_bounded_images(self):
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=400, height=600)
+            text = "tail" * 7
+            width = pymupdf.get_text_length(text)
+            page.insert_text((349-width,80),text+"      ")
+            page.insert_text((355-width,100),text+"   ")
+            issue, = pagination.inspect_pages(doc,self.layout)
+            self.assertEqual((issue["tail_text"],issue["span_type"]),(text[-22:],"text"))
+            self.assertTrue(issue["trailing_space_trimmed"])
+            self.layout["render_engine"] = "LibreOffice"
+            self.assertEqual(pagination.inspect_pages(doc,self.layout),[])
+            for i in range(23):
+                page.insert_text((366-width,120+15*i),text)
+            index = {}
+            _,details,_ = page_review.make_previews(doc,self.root,[],self.layout,index=index)
+            self.assertTrue(index["recommended_truncated"])
+            self.assertEqual(len(details[0]["crops"]),23)
+            self.assertEqual(len(index["recommended_images_to_view"]),3)
+            self.assertEqual(index["all_issue_images_count"],24)
 
     def test_equation_and_overflow_limits(self):
         with self.pages([.3]) as doc:

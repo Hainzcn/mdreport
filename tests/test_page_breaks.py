@@ -75,7 +75,7 @@ class PageBreaks(unittest.TestCase):
         for profile in ((), ("--profile","academic")):
             with self.subTest(profile=profile):
                 self.assertEqual(self.build(text, *args, *profile),
-                                 ["目录","摘要","测量方法","测量结果","附录 A　记录","参考文献"])
+                                 ["目录","摘要","测量方法","测量结果","参考文献","附录 A　记录"])
                 self.assertEqual(self.data["features"]["bibliography_entries"], 1)
                 self.assertEqual(len(list(self.doc.iter(W+"sectPr"))), 1)
         self.assertEqual(self.build(text, *args, *self.profile("  enabled: false")), ["测量结果"])
@@ -178,7 +178,7 @@ class PageBreaks(unittest.TestCase):
                    "--review","--pdf","--renderer",engine,"--page-cache",engine)
         with pymupdf.open(self.data["pdf"]) as doc:
             self.assertEqual(len(doc), 7)
-            for p, title in zip(doc, ("小车运动试验","目录","摘要","测量方法","测量结果","附录","参考文献")):
+            for p, title in zip(doc, ("小车运动试验","目录","摘要","测量方法","测量结果","参考文献","附录")):
                 self.assertIn(title, "".join(p.get_text().split()))
         self.assertEqual(self.data["review"]["flagged_pages"], [])
         self.assertEqual(self.data["review"]["page_map"]["3"]["whitespace_exemption"], "independent")

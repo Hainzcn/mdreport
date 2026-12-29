@@ -72,6 +72,18 @@ class Result:
                       missing_images=sum(d.get("subtype") == "missing_image" for d in items),
                       duplicate_anchors=sum(d.get("subtype") == "duplicate_anchor" for d in items),
                       unresolved_refs=sum(d.get("subtype") == "unresolved_ref" for d in items))
+        if self.command == "build":
+            requested = self.trace.get("requested_output")
+            state = self.cache.get("toc", "none")
+            populated = state in ("word", "compatibility") and self.cache.get("status") == "cached"
+            counts.update(toc_state=state, toc_populated=populated,
+                          docx_ready_as_is=bool(self.docx and not counts["errors"] and
+                              self.cache.get("status") != "uncached" and (state == "none" or populated)),
+                          requested_output=requested, output_docx=self.docx, output_pdf=self.pdf,
+                          output_redirected=bool(self.docx and requested and Path(requested) != self.docx))
+        for key in ("recommended_truncated", "all_issue_images_count"):
+            if key in self.review:
+                counts[key] = self.review[key]
         return counts
 
     def finish(self, code, mode="text"):
@@ -133,6 +145,13 @@ class Result:
         return code
 
     def _print(self, status, agent):
+        if self.command == "build" and self.docx:
+            if self.summary()["output_redirected"]:
+                print("实际输出（已另存）", self.docx, self.pdf or "")
+            if self.cache.get("toc") == "pending":
+                print("注意　DOCX 目录为空域。请在 Word 中按 F9 更新整个目录并保存，或用 --page-cache libreoffice 重建。")
+            elif self.cache.get("toc") == "compatibility" and not self.summary()["toc_populated"]:
+                print("注意　DOCX 兼容目录的页码未填充，请更新域并保存。")
         if agent:
             suffix = " WITH WARNINGS" if status == "ok" and any(
                 d["severity"] == "warning" for d in self.diagnostics) else ""
@@ -201,7 +220,13 @@ class Result:
             if all(n in hidden_pages for n in range(item["first_page"], item["last_page"] + 1)):
                 continue
             print(f"preview: {item['path']}")
+        limited = agent and self.review.get("recommended_truncated")
+        recommended = set(self.review["recommended_images_to_view"])
+        if limited:
+            print("已选取代表图，完整问题图见日志 review.page_map。")
         for item in self.review["details"]:
+            if limited and item["path"] not in recommended:
+                continue
             if item["page"] in hidden_pages and item["page"] not in requested:
                 continue
             print("page {page}: {path}".format(**item))
@@ -211,6 +236,9 @@ class Result:
         if agent and self.review["overviews"]:
             print("图例　红底页码有关联诊断，绿字页码未标记，均需核对。橙框为诊断范围，蓝虚线为版心，纸边红框提示裁切。"
                   "表内黄框 2 行、红框至少 3 行，紫色 F 为短公式同排风险。")
+            for issue in self.diagnostics:
+                if "fragment" in issue.get("triggered_by", []):
+                    print(issue["code"], issue["message"])
             for table in coverage.get("tables", []):
                 num = table["table"]
                 missing = table.get("unlocated", [])
@@ -253,7 +281,9 @@ class Result:
                     continue
             location = "".join(f" | {key} {issue[key]}" for key in ("line", "page") if key in issue)
             msg = issue["message"]
-            if issue.get("nearby"):
+            if issue.get("tail_text") and issue.get("edge") == "右":
+                msg += f" 行尾“{issue['tail_text']}”"
+            elif issue.get("nearby"):
                 nearby = issue["nearby"]
                 if len(nearby) > 38:
                     nearby = "…" + nearby[-38:] if issue.get("edge") == "右" else nearby[:38] + "…"
@@ -285,7 +315,7 @@ class Result:
                 record = self.review.get("page_map", {}).get(str(issue["page"]), {})
                 for crop in record.get("crops", []):
                     if crop["code"] == issue["code"] and crop["bbox_pt"] == issue["bbox_pt"]:
-                        if crop["path"] not in printed:
+                        if crop["path"] not in printed and (not limited or crop["path"] in recommended):
                             print(f"crop: {crop['path']}", file=stream)
                             printed.add(crop["path"])
                         break

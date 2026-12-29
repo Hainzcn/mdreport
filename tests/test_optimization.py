@@ -56,6 +56,54 @@ class Gate(Workspace):
                 self.assertEqual(mdreport.cmd_doctor(mdreport.DEFAULT_PROFILE,True),1)
             self.assertFalse(any(json.loads(stream.getvalue())["ready"].values()))
 
+    def test_missing_pywin32_and_toc_summary(self):
+        import sys
+        with patch("page_cache.word_available", return_value=False), patch("environment.word_registered",return_value=True), \
+             patch("rendering.find_soffice",return_value="soffice"), patch("environment.probe",return_value={}), \
+             redirect_stdout(io.StringIO()) as stream:
+            self.assertEqual(mdreport.cmd_doctor(mdreport.DEFAULT_PROFILE,True),0)
+            data = json.loads(stream.getvalue())
+            self.assertTrue(data["environment"]["engines"]["word"]["detected"])
+            self.assertIn([sys.executable,"-m","pip","install","pywin32"],data["repair_argv"])
+            self.md.write_text("# 测试\n\n## 结果\n\n内容",encoding="utf8")
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(mdreport.cmd_build(self.md,self.out,mode="agent",toc_depth=2),0)
+            self.assertIn("DOCX 目录为空域",output.getvalue().splitlines()[0])
+            self.assertIn(sys.executable,output.getvalue())
+            with patch.object(mdreport, "render",return_value=0),redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(mdreport.cmd_build(self.md,self.out,mode="json",toc_depth=2,
+                                                    options=dict(toc_fallback="libreoffice")),0)
+            summary = json.loads(output.getvalue())["summary"]
+            self.assertEqual(summary["toc_state"],"compatibility")
+            self.assertFalse(summary["docx_ready_as_is"])
+
+    def test_word_cache_failure_after_probe(self):
+        self.md.write_text("# 文稿\n\n## 原理\n\n示例", encoding="utf8")
+        with patch("environment.require"), patch("page_cache.word_available", return_value=True), \
+             patch("page_cache.run_word",side_effect=RuntimeError("word")), \
+             patch.object(mdreport, "render", return_value=0),redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(mdreport.cmd_build(self.md,self.out,mode="json",toc_depth=2,
+                                                options=dict(toc_fallback="libreoffice")),0)
+        self.assertEqual(json.loads(output.getvalue())["page_cache"]["toc"],"compatibility")
+        with ZipFile(self.out) as doc:
+            self.assertIn(b"PAGEREF ", doc.read("word/document.xml"))
+
+    def test_cover_trial_values_are_read_from_verified_docx(self):
+        self.md.write_text("# 标题\n\n## 结果\n\n示例",encoding="utf8")
+        values = dict(author="Anon=Example", student_id="000012")
+        def render(result, *args):
+            result.trace["flow"] = [dict(page=1)]
+            return 0
+        with patch("environment.require"), patch.object(mdreport, "render", side_effect=render), \
+             redirect_stdout(io.StringIO()) as stream:
+            self.assertEqual(mdreport.cmd_build(self.md,self.out,mode="json",review=True,
+                options=dict(cover_enabled=True,cover_values=values)),0)
+        result = json.loads(stream.getvalue())
+        trace = history.read(Path(result["log"]))["trace"]
+        self.assertNotIn(values["author"],json.dumps(trace))
+        self.assertNotIn("cover_values", trace["build_options"]["options"])
+        self.assertEqual(optimization.cover_values(self.out.read_bytes(), trace["cover_positions"]), values)
+
     def test_priority_explicit_and_timeout(self):
         with patch("page_cache.word_available",return_value=True),patch("rendering.find_soffice",return_value="soffice"), \
              patch("environment.probe",return_value={}) as probe:
@@ -67,7 +115,8 @@ class Gate(Workspace):
             self.assertIsNone(environment.inspect("word")["selected"])
 
     def test_settings(self):
-        for invalid in (dict(warning_lines=3),dict(severe_wrapped_cells=0),dict(severe_lines=True),
+        self.assertEqual(review_config.resolve({"table":dict(warning_lines=3)})["table"]["severe_lines"], 4)
+        for invalid in (dict(warning_lines=3,severe_lines=3),dict(severe_wrapped_cells=0),dict(severe_lines=True),
                         dict(enabled=1),dict(warning_lines=1)):
             with self.assertRaises(ValueError):
                 review_config.resolve({"table":invalid})
@@ -130,6 +179,35 @@ class TableReview(Workspace):
             with patch("page_review._crop",side_effect=RuntimeError() if fallback else page_review._crop):
                 _,_,issues = page_review.make_previews(doc,self.root,[],layout,index=index)
             return [i for i in issues if i["code"] in ("W321","W322")],index
+
+    def test_table_fragments_and_prose(self):
+        import table_review, pagination
+        opts = review_config.DEFAULTS["table"]
+        key = pagination._key
+        for left, right, expected in [("各100","nF","unit"),("设计（约","11 倍）","parenthesis"),
+                                      ("模式","）","punctuation"),("控制电","路","single_character"),
+                                      ("是否","否",None)]:
+            parts = [(1,None,key(left)), (1,None,key(right))]
+            hit = table_review._fragment(parts,{},opts,key)
+            self.assertEqual(hit and hit["kind"],expected)
+            self.assertIsNone(table_review._fragment(parts,dict(segments=[left,right]),opts,key))
+        table = dict(number=1,widths=[2000,3000],rows=[["ID","Value"]])
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=350,height=500)
+            for i in range(4):
+                page.insert_text((60,90+i*65),str(i) if i else "ID")
+                page.insert_text((155,90+i*65),"普通说明\n自然换行" if i else "Value", fontname="china-s")
+                if i:
+                    table["rows"].append([str(i),"普通说明自然换行"])
+            opts = dict(tables=[table],margins=(50,50,50,50))
+            issue, = [d for d in pagination.inspect_pages(doc,opts) if d["code"]=="W321"]
+            self.assertEqual(issue["severity"],"info")
+            table["rows"].append(["4","100 nF"])
+            page.insert_text((60,350),"4")
+            page.insert_text((155,350),"100\nnF")
+            issue, = [d for d in pagination.inspect_pages(doc,opts) if d["code"]=="W322"]
+            self.assertEqual(issue["triggered_by"],["fragment"])
+            self.assertIn("nF",issue["message"])
 
     def test_thresholds(self):
         for counts,code in [([1],None),([2],"W321"),([2,2],"W321"),([2,2,2],"W322"),
@@ -348,6 +426,30 @@ class EndToEnd(Workspace):
     def snapshot(self):
         return [p.read_bytes() for p in self.files]
 
+    @unittest.skipUnless(os.name == "nt", "Windows file sharing")
+    def test_redirected_history_and_trials(self):
+        self.out.write_bytes(b"held")
+        with self.out.open("rb"):
+            first = self.command("build","--review","--pdf")
+            actual = Path(first["docx"])
+            self.assertTrue(first["summary"]["output_redirected"])
+            self.assertEqual(first["summary"]["requested_output"],str(self.out))
+            self.assertEqual(first["summary"]["output_pdf"],str(actual.with_suffix(".pdf")))
+            self.assertEqual(Path(first["log"]).parent.parent,self.parent)
+            self.assertIn(str(actual),next(d["message"] for d in first["diagnostics"] if d["code"]=="W302"))
+            second = self.command("build","--review-against","latest","--pdf")
+            alt = Path(second["docx"])
+            self.assertEqual(alt.stem, self.out.stem+"_导出2")
+            before = alt.read_bytes()
+            issue = next(d for d in second["diagnostics"] if d.get("schemes"))
+            self.assertIn(str(self.out), issue["schemes"][0]["apply_argv"])
+            self.command("optimize","--issue",issue["issue_id"],"--apply","A")
+            self.assertNotEqual(before,alt.read_bytes())
+            self.command("optimize","--undo")
+            self.assertEqual(before,alt.read_bytes())
+            self.assertEqual(self.out.read_bytes(),b"held")
+            self.assertEqual(self.out.with_suffix(".pdf").read_bytes(),b"unmanaged")
+
     def test_marker_optimization(self):
         self.md.write_bytes(b"\xef\xbb\xbf"+ "\r\n\r\n".join(
             f"![图 {i}　示例](插图.png)<!--mdr:id=图片{i} width={width}cm-->"
@@ -377,7 +479,23 @@ class EndToEnd(Workspace):
         self.command("optimize", "--undo")
         self.assertEqual(before, self.snapshot())
 
+    def test_default_figure_threshold_schemes(self):
+        # The first two pictures can grow enough to fill the gap to 30%.
+        self.md.write_bytes(self.md.read_bytes().replace(b"3.1cm",b"5cm").replace(b"9.55cm",b"5.92cm"))
+        data = self.command("build","--review")
+        issue = next(d for d in data["diagnostics"] if d["code"]=="W320")
+        self.assertEqual(issue["threshold"],.3)
+        self.assertEqual({s["scheme"] for s in issue["schemes"]}, set("ABC"))
+        before = self.snapshot()
+        for letter in "ABC":
+            self.command("optimize","--base-run",issue["base_run"],"--issue",issue["issue_id"],"--apply",letter)
+        self.command("optimize","--undo")
+        self.assertEqual(before,self.snapshot())
+
     def test_switch_rollback_and_conflicts(self):
+        # This geometry admits C only under the original, explicit 55% policy.
+        (self.root/"legacy.yaml").write_text("extends: default\nreview: {whitespace: {bottom_blank_ratio: 0.55}}",encoding="utf8")
+        (self.root/"mdreport.yaml").write_text("profile: legacy.yaml",encoding="utf8")
         data = self.command("build","--review")
         issue = next(d for d in data["diagnostics"] if d["code"]=="W320")
         self.assertEqual({s["scheme"] for s in issue["schemes"]},set("ABC"))

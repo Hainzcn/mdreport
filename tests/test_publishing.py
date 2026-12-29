@@ -58,7 +58,22 @@ class Publishing(unittest.TestCase):
         self.assertEqual(data["features"]["sections"], 1)
         headings = ["".join(t.text or "" for t in p.iter(W+"t")) for p in self.doc.iter(W+"p")
                     if p.find("./"+W+"pPr/"+W+"pageBreakBefore") is not None]
-        self.assertEqual(headings, ["目录","摘要","测量方法","测量结果","附录 A　记录","参考文献"])
+        self.assertEqual(headings, ["目录","摘要","测量方法","测量结果","参考文献","附录 A　记录"])
+
+    def test_reference_position_and_links(self):
+        path = self.work/"position.md"
+        head = "# 题目\n\n## 总结\n\n" + "引用 [@demo]。" * 24 + "\n\n"
+        tail = "## 附录　程序\n\n附录正文 [@demo]。\n"
+        for marker, args, before in (("", [], True), ("", ["--bibliography-position", "end"], False),
+                                      ("::: {#refs}\n:::\n\n", ["--bibliography-position", "end"], True)):
+            path.write_text(head+marker+tail, encoding="utf8")
+            data = self.run_cli(path.name, "--bibliography", "sources.bib", *args)
+            self.assertEqual(data["features"]["bibliography_entries"], 1)
+            self.assertEqual(self.text.count("参考文献"), 1)
+            self.assertEqual(self.text.index("参考文献") < self.text.index("附录"), before)
+            checked = self.run_cli("position.docx", command="check")
+            self.assertEqual(checked["features"]["internal_links"], 25)
+            self.assertEqual(checked["diagnostics"], [])
 
     def test_toc(self):
         data = self.run_cli("toc.md", "--toc-depth", "2", "--page-cache", "off")
@@ -69,6 +84,9 @@ class Publishing(unittest.TestCase):
         self.assertEqual(data["features"]["toc_entries"], 3)
         self.assertTrue(self.text.startswith("目录层级测试目录计算方法"))
         self.assertEqual(data["page_cache"]["toc"], "pending")
+        self.assertEqual(data["summary"]["toc_state"], "pending")
+        self.assertFalse(data["summary"]["toc_populated"])
+        self.assertFalse(data["summary"]["docx_ready_as_is"])
         self.assertEqual(self.text.count("数据质量"), 1)
         links = [h.get(W + "anchor") for h in self.doc.iter(W + "hyperlink")]
         fields = [t.text.split()[1] for t in self.doc.iter(W + "instrText") if "PAGEREF" in t.text]

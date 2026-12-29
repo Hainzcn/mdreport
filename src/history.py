@@ -79,13 +79,25 @@ def valid_pages(data):
                        for key in ("sha256", "warnings_sha256")) for row in pages.values())
 
 
+def delivery(out, actual):
+    """Only accept the exact sibling names allocated by publish_docx."""
+    actual = Path(actual)
+    if actual == out:
+        return out
+    if actual.parent == out.parent and re.fullmatch(
+            re.escape(out.stem) + r"_导出(?:[2-9]|[1-9]\d|100)?\.docx", actual.name):
+        return actual
+    raise ValueError("另存路径与请求的输出不符")
+
+
 def publish(log, data):
     parent = log.parent.parent
     with locked(parent):
         atomic(log, data)
         if data["status"] != "ok" or data.get("command") == "cover":
             return
-        pointer = dict(run=log.parent.name, source=data["source"]["path"], output=data["docx"])
+        pointer = dict(run=log.parent.name, source=data["source"]["path"], output=data["trace"]["requested_output"],
+                       actual_output=data["docx"])
         atomic(parent / POINTERS[0], pointer)
         if data["review"]["status"] in ("ready", "warnings") and valid_pages(data):
             atomic(parent / POINTERS[1], pointer)
@@ -105,7 +117,8 @@ def owned(log, data, md, out):
             and Path(data["trace"]["input"]) == md
             and data["status"] in ("ok", "error", "partial")
             and data["exit_code"] == {"ok": 0, "error": 1, "partial": 2}[data["status"]]
-            and Path(data.get("docx") or data["trace"]["requested_output"]) == out)
+            and Path(data["trace"]["requested_output"]) == out
+            and (not data.get("docx") or delivery(out, data["docx"]) == Path(data["docx"])))
 
 
 def baseline(arg, md, out, stack):

@@ -162,6 +162,7 @@ def _inspect(result, pdf, page_review, requested):
             page_cache.from_pdf(result, doc)
             if not reviewing:
                 return
+            result.layout["render_engine"] = (result.renderer or {}).get("name")
             overviews, details, warnings = page_review.make_previews(
                 doc, result.log.parent, requested, result.layout, index=result.review)
             for key in ("flow", "quality_issues"):

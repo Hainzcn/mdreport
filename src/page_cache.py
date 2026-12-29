@@ -291,6 +291,19 @@ def prepare(path, result):
             result.trace["word_error"] = str(exc)
     elif mode == "word":
         result.trace["word_error"] = "请在 Windows 安装 Microsoft Word 和 pywin32。"
+    if (toc and mode == "auto" and result.layout.get("toc_fallback") == "libreoffice"
+            and result.layout.get("renderer") != "word"):
+        # A probe may succeed but Word can still fail on the actual document.
+        layout = result.layout
+        native = layout["toc_field"]
+        compat = publishing.writer_contents(toc, layout["toc_depth"], layout["toc_styles"])
+        if xml.count(native) != 1:
+            raise ValueError("无法定位唯一的空目录域")
+        alternate = path.with_name("compatibility.docx")
+        _write(path, alternate, xml.replace(native, compat, 1))
+        os.replace(alternate, path)
+        layout.update(toc_field=compat, page_cache="libreoffice")
+        return prepare(path, result)
     result.layout["cache_from_pdf"] = mode == "libreoffice" or (mode == "auto" and not toc and result.layout.get("renderer") != "word")
 
 

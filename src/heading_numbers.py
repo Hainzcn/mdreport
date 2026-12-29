@@ -100,6 +100,7 @@ class HeadingNumbers:
     def __init__(self, parts, options):
         self.xml = parts.get("word/numbering.xml", b"").decode("utf-8")
         self.num_id = _new_id(self.xml, "numId")
+        self.arabic = options.get("level1_style") == "arabic"
         self.enabled = options.get("enabled", True)
         self.excluded = {"".join(t.split()).casefold() for t in options.get("unnumbered_titles", DEFAULT_EXCLUSIONS)}
         self.counts = [0, 0, 0]
@@ -142,10 +143,13 @@ class HeadingNumbers:
         candidate = self.counts[i] + 1
         path = self.counts[:i] + [candidate]
         label = chinese(candidate) + "、" if not i else ".".join(map(str, path)) + " "
+        if not i and self.arabic:
+            label = f"{candidate}. "
         if prefix:
             token = prefix[0].strip()
             # A legacy local '1. ...' becomes '2.1 ...' in chapter two.
-            if bare and token in (label.strip(), str(candidate) + ".", str(candidate) + "．"):
+            if bare and (token in (label.strip(), str(candidate) + ".", str(candidate) + "．")
+                         or (not i and self.arabic and token == chinese(candidate)+"、")):
                 p = _remove_prefix(p, prefix[0])
                 self.migrated += 1
             elif mode != "numbered":
@@ -189,11 +193,11 @@ class HeadingNumbers:
         styles = re.sub(r'<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>.*?</w:style>', bind, styles, flags=re.S)
         parts["word/styles.xml"] = styles.encode("utf-8")
         levels = []
-        for i, pattern in enumerate(("%1、", "%1.%2", "%1.%2.%3")):
-            fmt = "decimal" if i else "chineseCounting"
+        for i, pattern in enumerate(("%1." if self.arabic else "%1、", "%1.%2", "%1.%2.%3")):
+            fmt = "decimal" if i or self.arabic else "chineseCounting"
             # Legal numbering forces referenced parent levels into Arabic digits.
             legal = '<w:isLgl />' if i else ""
-            suffix = "space" if i else "nothing"
+            suffix = "space" if i or self.arabic else "nothing"
             link = f'<w:pStyle w:val="{style_ids[i]}"/>' if style_ids[i] else ""
             levels.append(
                 f'<w:lvl w:ilvl="{i}"><w:start w:val="1" /><w:numFmt w:val="{fmt}" />'

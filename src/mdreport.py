@@ -68,7 +68,16 @@ def project_defaults(args, root, options):
         keys = {"profile", "bibliography", "csl", "toc", "toc_depth"}
         if not keys.intersection(data) and ("extends" in data or "reference" in data):
             return  # A legacy profile with this filename still requires --profile.
-        keys.update(("mermaid", "cover"))
+        keys.update(("mermaid", "cover", "bibliography_position", "toc_fallback"))
+        if "toc_fallback" in data:
+            if data["toc_fallback"] not in ("pending", "libreoffice"):
+                raise ValueError("toc_fallback 需要 pending 或 libreoffice")
+            if args.command == "build":
+                options.setdefault("toc_fallback", data["toc_fallback"])
+        if "bibliography_position" in data:
+            if data["bibliography_position"] not in ("before_appendix", "end"):
+                raise ValueError("bibliography_position 需要 before_appendix 或 end")
+            options.setdefault("bibliography_position", data["bibliography_position"])
         if "cover" in data:
             options["cover_config"] = str(path)
         for name in data:
@@ -236,6 +245,8 @@ def load_profile(path: Path, parents=(), *, user=None, themes=None) -> dict:
     fg = raw.get("figure", {})
     code = raw.get("code", {})
     numbering = raw.get("numbering", {})
+    if numbering.get("level1_style", "chinese") not in ("chinese", "arabic"):
+        raise BuildError("E201", "numbering.level1_style 请填写 chinese 或 arabic")
     if numbering.get("caption_number_mode", "keep") not in ("keep", "auto"):
         raise BuildError("E201", "numbering.caption_number_mode 请填写 keep 或 auto")
     excluded = numbering.get("unnumbered_titles", [])
@@ -448,6 +459,7 @@ def check_source(md: Path, prof: dict, result: Result):
             args = " 或 ".join(f'--profile "{name}"' for name in candidates)
             result.issue("I117", "发现项目模板，未自动应用。可选 " + args, severity="info",
                          profiles=candidates)
+    result.layout["shift_headings"] = prof["cfg"].get("shift_headings", True)
     publishing.pandoc_args(lines, result)
     prev = 0
     for ln, lv, txt in info["headings"]:
@@ -538,12 +550,15 @@ def publish_docx(tmp: Path, out: Path, result: Result):
             raise
         for n in range(1, 101):
             alt = out.with_name(out.stem + "_导出" + (str(n) if n > 1 else "") + ".docx")
+            if result.trace.get("pdf_requested") and alt.with_suffix(".pdf").exists():
+                continue
             try:
                 with alt.open("xb") as dst, tmp.open("rb") as src:
                     shutil.copyfileobj(src, dst)
             except FileExistsError:
                 continue
-            result.issue("W302", "目标占用或只读，请使用本次另存的 DOCX 路径。")
+            result.issue("W302", f"目标占用或只读，可能正在 Word 中打开。本次已另存到 {alt}。",
+                         priority="P0", requested_output=str(out), output_docx=str(alt))
             return alt
         raise
 
@@ -677,6 +692,10 @@ def cmd_build(md: Path, out: Path, prof=None, do_pdf=False, *, profile_path=DEFA
         try:
             if not trial:
                 environment.require(result)
+            if (toc_depth and result.layout.get("renderer") == "libreoffice"
+                    and result.layout.get("page_cache", "auto") == "auto"
+                    and result.layout.get("toc_fallback") == "libreoffice"):
+                result.layout["page_cache"] = "libreoffice"
             previous_review(md, out, result, stack)
             publishing.options(md, result, bibliography, csl, toc_depth)
             if prof is None:
@@ -690,7 +709,7 @@ def cmd_build(md: Path, out: Path, prof=None, do_pdf=False, *, profile_path=DEFA
         except FILE_ERRORS as exc:
             result.issue("E300", f"请检查文件路径、权限、配置和 DOCX 完整性。{exc}")
         if out.parent.is_dir():
-            result.start_log(result.docx or out)
+            result.start_log(out)
         if not result.docx:
             return result.finish(1, mode)
         if review and not result.log:
@@ -828,6 +847,8 @@ def cmd_doctor(profile_path, as_json=False, explicit=False, *, selection=None, a
             invocation.append("--review")
     elif not yaml_ok:
         repairs.append([sys.executable, "-m", "pip", "install", "-U", "PyYAML"])
+    if status["engines"]["word"].get("repair_argv"):
+        repairs.append(status["engines"]["word"]["repair_argv"])
     if not office:
         repairs.append([sys.executable, str(HERE.parent / "install.py")])
     if as_json:
@@ -968,6 +989,8 @@ def main():
     ap.add_argument("--toc-depth", type=int, choices=range(1, 7), help="指定目录层级，自动启用目录")
     ap.add_argument("--renderer", choices=("auto", "word", "libreoffice"),
                     help="PDF 和预览默认优先使用 Windows Word，失败时尝试 LibreOffice")
+    ap.add_argument("--toc-fallback", choices=("pending", "libreoffice"),
+                    help="自动选择引擎回退到 LibreOffice 时保留空目录域或写入兼容目录")
     ap.add_argument("--page-cache", choices=("auto", "word", "libreoffice", "off"),
                     help="原生目录默认由 Word 更新，失败时保留空域；libreoffice 显式启用兼容目录缓存")
     ap.add_argument("--check-captions", action="store_true", help="检查相邻重复题注、重号、乱序和缺号")
@@ -978,6 +1001,8 @@ def main():
     ap.add_argument("--check-escaping", action="store_true", help="检查 Markdown 公式分隔符与管线表列数")
     ap.add_argument("--check-language", action="store_true", help="提示中文正文中的交互残留和相邻重复句")
     ap.add_argument("--preflight", action="store_true", help="交付前同时检查题注、占位和转义，不含语言提示")
+    ap.add_argument("--bibliography-position", choices=("before_appendix", "end"),
+                    help="自动文献放在首个附录前（默认）或文末，显式 #refs 优先")
     ap.add_argument("--bibliography", type=Path, action="append", default=[],
                     help="相对 Markdown 的本地文献库，可重复传入")
     ap.add_argument("--csl", type=Path, help="相对 Markdown 的本地 CSL 样式")
@@ -1028,6 +1053,14 @@ def main():
             options["caption_numbering"] = a.caption_numbering
         if a.caption_number_mode:
             options["caption_number_mode"] = a.caption_number_mode
+    if a.bibliography_position:
+        if not markdown:
+            ap.error("--bibliography-position 仅用于 Markdown")
+        options["bibliography_position"] = a.bibliography_position
+    if a.toc_fallback:
+        if a.command != "build" or a.page_cache not in (None, "auto"):
+            ap.error("--toc-fallback 仅用于 build 的自动页码缓存")
+        options["toc_fallback"] = a.toc_fallback
     if a.command != "build" and a.page_cache:
         ap.error("--page-cache 仅用于 build")
     if a.renderer and not extract_review and a.command not in ("build", "pdf", "cover"):

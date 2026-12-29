@@ -25,7 +25,7 @@ def package():
     for script in ("mdreport.py", "cover.py", "cover_images.py", "style_analysis.py", "docxpost.py", "diagrams.py", "vendor/mermaid.mjs", "build_reference.py", "reporting.py", "history.py",
                    "transactions.py", "optimization.py", "table_review.py", "environment.py", "rendering.py",
                    "page_review.py", "page_breaks.py", "review_config.py", "pagination.py", "profiles.py",
-                   "publishing.py", "references.lua", "heading_numbers.py",
+                   "publishing.py", "references.lua", "bibliography.lua", "heading_numbers.py",
                    "anchors.py", "source_checks.py", "markdown_checks.py", "word_fields.py", "page_cache.py", "word_lists.py", "numeric.csl"):
         files[Path("scripts") / script] = SRC / script
     files[Path("assets/covers/course.yaml")] = source / "assets/covers/course.yaml"

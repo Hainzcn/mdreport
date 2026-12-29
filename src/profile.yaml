@@ -34,6 +34,7 @@ pagination:
   page_before_titles: [参考文献, References, 附录, Appendix, 致谢, Acknowledgments, Acknowledgements]
 
 numbering:
+  level1_style: chinese      # arabic 使用 1. / 1.1 / 1.1.1
   caption_number_mode: keep  # auto 按出现顺序编号
   captions: continuous       # chapter 按有编号的标题一重置为 图 5-1、表 5-1
   enabled: true            # Word 标题 1～3 自动编号为 一、 / 1.1 / 1.1.1
@@ -74,6 +75,7 @@ review:
   # whitespace:
   #   enabled: true
   #   bottom_blank_ratio: 0.55
+  #   figure_bottom_blank_ratio: 0.30
   #   severe_blank_ratio: 0.75
   #   last_page_blank_ratio: 0.75
   #   check_first_page: true
@@ -82,7 +84,8 @@ review:
   #   ignore_toc: true
   #   downgrade_explicit_breaks: true
   # equations: {center_offset_pt: 5, right_offset_pt: 3, min_gap_pt: 5}
-  # overflow: {text_pt: 4, object_pt: 2}
+  # overflow: {text_pt: 4, libreoffice_text_pt: 6, object_pt: 2}
+  # table: {relax_two_line_prose: true, warning_lines: 2, severe_lines: 3, severe_wrapped_cells: 3}
   severity: {}               # 例如 {W320: info}，支持 default、warning、info、"off"
 
 checks:

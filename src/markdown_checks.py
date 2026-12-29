@@ -105,6 +105,7 @@ def _tables(lines, result):
         starts.append(index)  # One-based header line.
         rows.update((index-1, index))
         expected = _columns(header)
+        result.layout.setdefault("table_column_counts", {})[index] = expected
         bordered = header.startswith("|") and rule.startswith("|") and rule.endswith("|")
         if detailed and _columns(rule) != expected:
             result.issue("W119", f"分隔行有 {_columns(rule)} 列，表头有 {expected} 列。"

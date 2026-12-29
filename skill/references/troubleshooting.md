@@ -41,7 +41,7 @@ python "./scripts/mdreport.py" check "报告.docx" --agent
 | E109 | 标题编号设置有冲突，或强制编号的标题缺少已编号的父级。只选一种编号属性，按标题一到三级逐级编写。 |
 | E114 | 方案缺少基准、文件已变化或试排未通过。核对文件与 `--base-run`，按需重新复核。 |
 | E205 | 安装并授权桌面 Word 或安装 LibreOffice，再运行 `python install.py`。仅有虚拟打印机无法导出。 |
-| W321 / W322 | 任一格自然折为两行时轻警告。单格至少三行或同表至少三格折行时重警告。查看 `artifact_paths` 的高清图，行列包含表头。无法定位时查看 `review.table_review`。 |
+| W321 / W322 | 两行说明通常只提示。默认单格至少三行、同表至少三格数据折行或出现末行碎片时重警告。检查 `cells[].fragment` 中的断点。查看 `artifact_paths` 的高清图，行列包含表头。无法定位时查看 `review.table_review`。 |
 | E200 | 用运行脚本的同一 Python 执行 `python -m pip install -U PyYAML`。 |
 | E201 | 根据路径和字段修正 YAML。可用 `--no-project-config` 排除 [mdreport.yaml](templates.md#项目导出设置) 的影响。默认包不含原样板，不能直接强制重建。 |
 | E202 | 安装 Pandoc 并验证 pandoc --version。 |
@@ -49,12 +49,12 @@ python "./scripts/mdreport.py" check "报告.docx" --agent
 | E204 | 用 profiles 核对项目目录和名称。用 styles 样板.docx --json 核对段落或表格样式名。已存在的模板可直接复用。 |
 | E300 / E301 | 检查文件权限和模板完整性。用默认模板复测，若对象数变化请保留源文件定位。 |
 | W301 / W303 | 分别表示末页版心底部留白超过阈值（默认 75%）、正文区域疑似空白。参考文献自然续排降为提示，分隔页、短附录可以保留。 |
-| W320 | 非末页版心底部留白默认超过 55% 时报告，超过 75% 优先查看。对照 `page` 和 `related_page`，核对 `bottom_blank_ratio`、`threshold`、`next_object_type` 和下页开头。结合 `trace.page_breaks` 核对分页意图，确认是模板分页、主动换页或分节时保留原稿。按需调整[复核偏好](templates.md#个人复核偏好)。 |
-| W302 | 读取 DOCX 行的实际另存路径，关闭占用文件的应用后可重试。 |
+| W320 | 下页首图可定位时，默认超过 30% 就报告。用 `deficit_pt` 看缺口，按 `schemes` 试排。普通非末页超过 55% 时报告，超过 75% 优先查看。对照 `page` 和 `related_page`，核对 `bottom_blank_ratio`、`threshold`、`next_object_type` 和下页开头。结合 `trace.page_breaks` 核对分页意图，确认是模板分页、主动换页或分节时保留原稿。按需调整[复核偏好](templates.md#个人复核偏好)。 |
+| W302 | 从 `summary.output_docx` 和 `summary.output_pdf` 取本次成品。`--review-against latest`、`optimize`、`clean` 均沿用请求的 `-o`。 |
 | W304 | 检查输出目录下 .mdreport 的写入权限和可用空间，或用 -o 改到可写目录。 |
 | W305 | 图题可能落在图片的下一页。查看 page 对应的图题页和 related_page 对应的插图页。检查是否插入了显式分页、图题是否独立，必要时减小图片宽度。 |
 | W306 | 标题后本页未见正文或图形。检查下一页和显式分页，确认标题能否与后文同页。 |
-| W307 | 对照局部图的橙框与蓝色版心虚线，核实是否实际越界。检查边距、图片、悬挂标点与列宽。 |
+| W307 | 查看 `tail_text`、`span_type` 和 `trailing_space_trimmed`。对照局部图的橙框与蓝色版心虚线，核实是否实际越界。检查边距、图片、悬挂标点与列宽。 |
 | W309 | 红框表示对象超出纸面，可能被裁切，同时查看局部图与高清整页。 |
 | W310 | 按表格、行列和源行检查超宽公式。完整公式能唯一定位时查看局部图，仅能定位页时看高清整页。无法定位时按表号查总览，再指定高清页。 |
 | W314 | 默认公式中心偏差超过 5 磅、编号右边缘偏差超过 3 磅，或同排间距小于 5 磅。对照局部图和 Word 版心。 |
@@ -71,7 +71,7 @@ python "./scripts/mdreport.py" check "报告.docx" --agent
 | W402 | 页数读取失败，打开本次 PDF 核实。 |
 | W403 / W404 | 运行 `python -m pip install -U pymupdf`，检查预览目录写入权限。PDF 交付与预览分别判断。 |
 | W405 | 指定的高清页超出了实际页数，按当前总览调整 `--review-pages`。 |
-| W408 | Word 自动化失败，已尝试 LibreOffice。检查 Word 注册、pywin32、文档中的外部资源及日志中的原始错误。用 `--renderer word` 禁止切换。 |
+| W408 | Word 自动化失败，已尝试 LibreOffice。用 `doctor --json` 检查 `environment.engines.word`，缺 pywin32 时按 `repair_argv` 修复当前解释器。用 `--renderer word` 禁止切换。 |
 | W409 | 页码未缓存。若 `page_cache.toc` 为 `pending`，目录只有空域。请在 Word 中按 Ctrl+A、F9，更新整个目录并保存后重新打开核对。 |
 | W410 | 缓存来自 LibreOffice，Word 分页可能不同。交付 Word 时优先使用 `--page-cache word`。 |
 | W411 | LibreOffice 导出时页脚总数与 PDF 页数不同，临时副本重试后仍未通过核对。请用 `--renderer word` 重建或检查自定义页脚。 |

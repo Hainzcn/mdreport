@@ -1,4 +1,5 @@
 """Count only complete DOCX cell strings found in the rendered column stream."""
+import re
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from itertools import accumulate, islice
@@ -107,6 +108,30 @@ def _matches(items, value, start, header):
                 break
 
 
+UNIT = re.compile(r"(?:[pnuμmkMG]?(?:F|H|Ω|V|A|W|Hz|s|m|g|Pa)|dB[mV]?|%|°C|倍)[)\]】。,.]*")
+
+
+def _fragment(parts, meta, opts, key):
+    """Inspect only a confirmed natural wrap, never an intentional line break."""
+    if len(parts) < 2:
+        return
+    previous, last = parts[-2][2], parts[-1][2]
+    if opts["ignore_manual_breaks"] and len(meta.get("segments", [])) > 1:
+        if len(last) >= len(key(meta["segments"][-1])):
+            return
+    if UNIT.fullmatch(last) and re.search(r"\d$", previous):
+        kind = "unit"
+    elif re.search(r"[(（](?:约|约为|近|共)?$", previous) and re.fullmatch(r"[^()]{1,10}\)", last):
+        kind = "parenthesis"
+    elif re.fullmatch(r"[)\]】。，、；：！？.,;:!?]+", last):
+        kind = "punctuation"
+    elif re.fullmatch(r"[\u3400-\u9fff]", last) and last not in ("是", "否"):
+        kind = "single_character"
+    else:
+        return
+    return dict(kind=kind, previous_tail=previous[-10:], last_line=last)
+
+
 def _count(parts, meta, opts, key):
     # A subscript run can overlap its base. Stacked objects and ambiguous
     # baselines do not prove physical wrapping even when all text matches.
@@ -201,7 +226,11 @@ def _measure(table, pages, start, opts, key, doc=None):
                 unknown.append(f"第 {i+1} 行第 {j+1} 列公式或主动换行待核实")
                 continue
             line = table.get("line")
+            fragment = _fragment(parts, meta, opts, key) if lines > 1 else None
+            prose = (opts.get("relax_two_line_prose") and lines == 2 and not fragment
+                     and len(re.findall(r"[\u3400-\u9fff]", row[j])) >= 6)
             measured.append(dict(row=i+1, column=j+1, page=parts[0][0], lines=lines, total_lines=len(parts),
+                fragment=fragment, two_line_prose=bool(prose),
                 line=line+i+bool(i) if line else None,
                 boxes={str(p): _coords(b) for p, b in boxes.items()}))
         for j in range(len(row)):
@@ -222,7 +251,9 @@ def inspect(layout, pages, opts, key, doc=None):
         number = table["number"]
         measured, regions, unknown, start = _measure(table, pages, start, opts, key, doc)
         table["region_pt"] = {str(p): _coords(r) for p, r in regions.items()}
-        wrapped = [c for c in measured if c["lines"] >= opts["warning_lines"]]
+        wrapped = [c for c in measured if c["lines"] >= opts["warning_lines"] or c["fragment"]]
+        fragments = [c for c in wrapped if c["fragment"]]
+        dense = [c for c in wrapped if not c["two_line_prose"]]
         maximum = max((c["lines"] for c in measured), default=None)
         stats = dict(table=number, total_cells=sum(map(len, table["rows"])), measured_cells=len(measured),
                      wrapped_cells=len(wrapped), max_lines=maximum)
@@ -235,7 +266,9 @@ def inspect(layout, pages, opts, key, doc=None):
         reasons = []
         if maximum >= opts["severe_lines"]:
             reasons.append("severe_lines")
-        if len(wrapped) >= opts["severe_wrapped_cells"]:
+        if fragments:
+            reasons.append("fragment")
+        if len(dense) >= opts["severe_wrapped_cells"]:
             reasons.append("severe_wrapped_cells")
         evidence = {}
         for cell in wrapped:
@@ -250,9 +283,15 @@ def inspect(layout, pages, opts, key, doc=None):
                 area = [body.x0, max(body.y0, top), body.x1, region.y1+3]
                 item = evidence.setdefault(page, dict(bbox_pt=area, marks=[]))
                 item["marks"].append(dict(bbox_pt=box, lines=cell["lines"]))
-        first = wrapped[0]
-        action = ("请查看独立高清图，允许改写时须精简并复核，保留时说明原因。" if reasons else "建议精简表格内容。")
-        yield dict(**stats, cells=wrapped, page=first["page"], line=first["line"],
+        first = (fragments or wrapped)[0]
+        action = "请查看独立高清图，允许改写时须精简并复核，保留时说明原因。"
+        if fragments:
+            part = first["fragment"]
+            action = (f"有 {len(fragments)} 格出现末行碎片，“{part['previous_tail']}”后换行到“{part['last_line']}”。"
+                      "请核对高清图，可调整列宽、将单位移至表头或用不换行空格。")
+        elif not reasons:
+            action = "请核对两行说明是否清晰。" if not dense else "建议精简数据格。"
+        yield dict(**stats, cells=wrapped, severity="warning" if reasons or dense else "info", page=first["page"], line=first["line"],
                    code="W322" if reasons else "W321", priority="P1" if reasons else "P2",
                    triggered_by=reasons or ["warning_lines"], evidence=evidence if reasons else {},
                    affected_pages=list(map(int, evidence)), suggested_fix=action,

@@ -17,7 +17,7 @@ python "./scripts/mdreport.py" check "报告.md" --profile default --cover-templ
 python "./scripts/mdreport.py" build "报告.md" --profile default --cover-template "user:校内" --cover-value "class=示例班" --review --agent
 ~~~
 
-`--cover` 采用配置或默认布局。`--cover-template` 和可重复的 `--cover-value key=value` 都启用封面，只覆盖指定项，重复键报错。值按首个等号切分，保留前导零。`blank` 模式不接受临时填写值。`--no-cover` 单独使用，关闭本次封面。`--no-project-config` 跳过项目配置，仍可选 `project:校内`。敏感值宜放在本地配置，避免进入命令历史。临时填写值不会存入构建日志。要执行 `optimize`，先将这些值放入本地配置并重新构建基准。
+`--cover` 采用配置或默认布局。`--cover-template` 和可重复的 `--cover-value key=value` 都启用封面，只覆盖指定项，重复键报错。值按首个等号切分，保留前导零。`blank` 模式不接受临时填写值。`--no-cover` 单独使用，关闭本次封面。`--no-project-config` 跳过项目配置，仍可选 `project:校内`。敏感值宜放在本地配置，避免进入命令历史。临时填写值不会存入构建日志。`optimize` 核对基准文件后，从原 DOCX 封面对应段落读取临时值。若旧基准缺少位置记录，重新执行 `build --review`。预览图、成品和可撤回快照均可能含个人信息。
 
 长期复用可将以下片段写入原稿目录的 `mdreport.yaml`，已有配置只合并需要的字段。示例采用虚构数据。姓名、学号等交给用户填写或按用户给出的信息录入。学号用引号包裹。
 

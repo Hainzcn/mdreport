@@ -169,11 +169,13 @@ def regressions(base, new, issue, scheme, changes):
     return reasons
 
 
-def trial_build(build, md, out, source, base, issue, plan, work, status, attempts):
+def trial_build(build, md, out, source, base, issue, plan, work, status, attempts, base_docx=None):
     trace = base["trace"]
     cfg = trace["review_settings"]["optimization"]
     args = trace["build_options"]
     options = dict(args["options"],renderer=status["selected"])
+    if trace.get("cover_positions"):
+        options["cover_values"] = opt.cover_values(base_docx, trace["cover_positions"])
     requests = [f["request"] for f in trace["figure_sizes"] if f.get("request")]
     changes = plan["changes"]
     bom = b"\xef\xbb\xbf" if source.startswith(b"\xef\xbb\xbf") else b""
@@ -220,7 +222,15 @@ def run(args, build, stack, result):
     paths = dict(md=md,docx=out,pdf=out.with_suffix(".pdf"),state=parent/"optimization.json",
                  build=parent/history.POINTERS[0],review=parent/history.POINTERS[1])
     with history.locked(parent):
-        recover(parent,paths)
+        # Recover and publish against the verified sibling, never the locked original.
+        journal = parent/"publication.json"
+        if journal.exists():
+            actual = history.delivery(out, history.read(journal)["paths"]["docx"])
+            paths.update(docx=actual, pdf=actual.with_suffix(".pdf"))
+            recover(parent,paths)
+        if paths["review"].exists():
+            actual = history.delivery(out, history.read(paths["review"]).get("actual_output", out))
+            paths.update(docx=actual, pdf=actual.with_suffix(".pdf"))
         files = {key:contents(path) for key,path in paths.items()}
         state = json.loads(files["state"]) if files["state"] else dict(stack=[])
         records = state["stack"]
@@ -231,6 +241,10 @@ def run(args, build, stack, result):
         if latest != history.pointer_run(paths["build"],md,out).name:
             raise ValueError("成品已重建，请先 build --review")
         current = load_run(parent,latest,md,out)
+        result.update(requested_output=str(out), output_docx=str(paths["docx"]),
+                      output_pdf=current["pdf"], output_redirected=paths["docx"] != out)
+        if Path(current["docx"]) != paths["docx"]:
+            raise ValueError("另存路径与复核基准不一致")
         verify(current,files,paths,dependencies=not args.undo)
         active = top and latest == top["active"]
         if args.undo:
@@ -257,8 +271,8 @@ def run(args, build, stack, result):
         if args.base_run and args.base_run != original:
             raise ValueError("过期的 --base-run，请使用最新复核命令")
         base = load_run(parent,original,md,out)
-        if base["trace"].get("temporary_cover_values"):
-            raise ValueError("基准含未记录的临时封面值，请将原值放入项目配置，沿用原参数重新 build --review 后试排")
+        if base["trace"].get("temporary_cover_values") and not base["trace"].get("cover_positions"):
+            raise ValueError("基准缺少临时封面值的对应位置，沿用原参数重新 build --review 后试排")
         candidates = issues(base)
         key = args.issue or (top["issue"] if switch else next(iter(candidates)) if len(candidates)==1 else None)
         if key not in candidates:
@@ -283,7 +297,8 @@ def run(args, build, stack, result):
         raise BuildError("E205",environment.failure(status))
     import page_review
     with tempfile.TemporaryDirectory(dir=parent,prefix="trial-") as folder:
-        data, source, changes = trial_build(build,md,out,saved["md"],base,issue,plan,Path(folder),status,result["attempts"])
+        data, source, changes = trial_build(build, md, out, saved["md"], base, issue, plan,
+                                             Path(folder), status, result["attempts"], saved["docx"])
         # Stage previews outside the run namespace until the commit lock is held.
         staged = Path(folder)/"images"
         staged.mkdir()
@@ -309,7 +324,9 @@ def run(args, build, stack, result):
                 return str(newdir/Path(obj).name)
             return obj
         data = relocate(data)
-        data.update(docx=str(out),pdf=base["pdf"],log=str(newdir/"build.json"),
+        data["summary"].update(requested_output=str(out), output_redirected=paths["docx"] != out,
+                               output_docx=str(paths["docx"]), output_pdf=base["pdf"])
+        data.update(docx=str(paths["docx"]),pdf=base["pdf"],log=str(newdir/"build.json"),
                     optimization_images=[preview["path"],restore["path"]])
         trace = data["trace"]
         trace.update(source_digest=signature(source),requested_output=str(out),pdf_requested=bool(base["pdf"]))
@@ -327,7 +344,7 @@ def run(args, build, stack, result):
         if switch:
             records.pop()
         records.append(dict(base=original,active=newdir.name,issue=key,scheme=args.apply,original=pack(saved)))
-        pointer = encode(dict(run=newdir.name,source=str(md),output=str(out)))
+        pointer = encode(dict(run=newdir.name,source=str(md),output=str(out),actual_output=str(paths["docx"])))
         after.update(build=pointer,review=pointer,state=encode(state))
         with history.locked(parent):
             verify(base,saved,paths)
@@ -361,6 +378,8 @@ def execute(args,build,mode,shell):
         for argv in result.get("alternatives",[]):
             print(shell(argv))
     else:
+        if result.get("output_redirected"):
+            print("实际输出（已另存）", result["output_docx"], result["output_pdf"] or "")
         print("方案",summary["scheme"],"已撤回" if args.undo else "已验证","共",summary["pages"],"页")
         if not args.undo:
             for change in summary["changes"]:

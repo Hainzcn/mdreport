@@ -1,5 +1,8 @@
 """Quantify free space and propose bounded, proportional image changes."""
 from pathlib import Path
+from io import BytesIO
+from xml.etree import ElementTree as ET
+from zipfile import BadZipFile, ZipFile
 import sys
 
 PT = 72/2.54
@@ -128,15 +131,15 @@ def recommend(data):
             continue
         ident = "gap-%02d" % issue["page"]
         issue.update(issue_id=ident, base_run=run)
-        if trace.get("temporary_cover_values"):
+        if trace.get("temporary_cover_values") and not trace.get("cover_positions"):
             issue.update(status="unavailable", schemes=[],
-                         unavailable_reason="临时封面值未写入日志，请将原值放入项目配置并按原参数重新 build --review 后试排。")
+                         unavailable_reason="未能核对临时封面值，请检查封面并按原参数重新 build --review 后试排。")
             continue
         propose(issue, trace)
         if issue.get("schemes"):
             issue["status"] = "estimated"
         for plan in issue["schemes"]:
-            plan["apply_argv"] = argv(trace["input"], data["docx"]) + [
+            plan["apply_argv"] = argv(trace["input"], trace.get("requested_output", data["docx"])) + [
                 "--base-run", run, "--issue", ident, "--apply", plan["scheme"], "--agent"]
 
 
@@ -168,9 +171,43 @@ def inputs(result, md, prof):
     trace["source_digest"] = fingerprint(md)
 
 
+def cover_values(content, positions):
+    """Read only the final text run of each recorded cover row in a verified DOCX."""
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    try:
+        with ZipFile(BytesIO(content)) as archive:
+            body = ET.fromstring(archive.read("word/document.xml")).find(w+"body")
+    except (BadZipFile, KeyError, ET.ParseError) as exc:
+        raise ValueError("无法解析基准封面，请重新构建。") from exc
+    if body is None:
+        raise ValueError("基准成品缺少正文。")
+    fields = []
+    for p in body:
+        style = p.find(f"{w}pPr/{w}pStyle")
+        if style is None or not style.get(w+"val", "").startswith("MdrCover"):
+            break
+        texts = p.findall(f"{w}r/{w}t")
+        if texts:
+            fields.append(texts[-1].text or "")
+    if any(type(i) is not int or not 0 <= i < len(fields) for i in positions.values()):
+        raise ValueError("无法从基准成品安全读取临时封面值，请重新构建。")
+    return {key: fields[i] for key, i in positions.items()}
+
+
 def record(result, md, do_pdf):
     t = result.trace
     t["output_digest"] = fingerprint(result.docx)
+    if t.get("temporary_cover_values"):
+        # Keep only row indices in history. Never serialize temporary values in argv or logs.
+        values = result.layout["cover_values"]
+        keys = [row["key"] for row in result.layout.get("cover_rows", []) if "key" in row]
+        positions = {k:i for i,k in enumerate(keys) if k in values}
+        try:
+            if cover_values(result.docx.read_bytes(), positions) == values:
+                t["cover_positions"] = positions
+        except (ValueError, OSError):
+            # An unverifiable cover disables trials without invalidating the build.
+            pass
     if do_pdf:
         t["pdf_digest"] = fingerprint(result.pdf) if result.pdf else None
     if not result.layout.get("trial"):

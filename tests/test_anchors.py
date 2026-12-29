@@ -70,6 +70,37 @@ class Anchors(unittest.TestCase):
             self.assertIn('w:name="'+item["bookmark"]+'"',xml)
         return data,xml,cli.word_fields.text(xml)
 
+    def test_chinese_chapter_reference_strips_delimiter_on_update(self):
+        self.md.write_text("# 题目\n\n## 原理 {#first}\n\n见[](#first){.number}，参阅[二章](#first)。",encoding="utf8")
+        data = self.cli("build","--page-cache","off")
+        with ZipFile(data["docx"]) as archive:
+            xml = archive.read("word/document.xml").decode()
+        self.assertIn("见一，参阅一章。",cli.word_fields.text(xml))
+        self.assertEqual(xml.count(r"REF _first \w \t \h"),2)
+
+    def test_section_numbers_and_weights(self):
+        self.md.write_text("# 项目\n\n## 摘要\n\n见[4.5 节](#part)、[](#part){.number}、"
+                           "[原理](#part)、[3.2](#part){.literal}、[9](#part)。\n\n"
+                           "## 原理 {#main}\n\n### 细节 {#part}\n\n"
+                           "表 1　结果<!--mdr:id=数据 cols=1,2-->\n\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |\n", encoding="utf8")
+        profile = self.root/"arabic.yaml"
+        profile.write_text("extends: default\nnumbering: {level1_style: arabic}\n", encoding="utf8")
+        args = ("--profile", profile, *AUTO)
+        changes = self.cli("sync",*args,"-o",self.out)["changes"]
+        self.assertEqual([c["after"] for c in changes],["1.1 节","1.1"])
+        self.assertEqual(self.cli("sync",*args,target=self.out)["changes"],[])
+        data, xml, text = self.build(*args)
+        self.assertIn("见1.1 节、1.1、原理、3.2、1.1。",text)
+        self.assertEqual(xml.count(r"REF _part \w \h"),3)
+        self.assertEqual(len([d for d in data["diagnostics"] if d["code"]=="W124"]),2)
+        with ZipFile(data["docx"]) as doc:
+            self.assertIn('w:lvlText w:val="%1."',doc.read("word/numbering.xml").decode())
+        widths = json.loads(Path(data["log"]).read_bytes())["trace"]["tables"][0]["widths"]
+        self.assertLessEqual(abs(widths[1] - 2*widths[0]),1)
+        for weights in ["1", "1,0", "abc,1", "1,-2"]:
+            self.md.write_text(self.out.read_text(encoding="utf8").replace("cols=1,2", "cols="+weights), encoding="utf8")
+            self.assertIn("E105", [i["code"] for i in self.cli("check",status=1)["diagnostics"]])
+
     def test_number_modes_and_bookmarks(self):
         data,xml,text = self.build()
         self.assertIn(r"SEQ 图 \r 7",xml)

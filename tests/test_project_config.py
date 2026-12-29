@@ -50,6 +50,13 @@ class ProjectConfig(unittest.TestCase):
         self.assertEqual(self.build_options("--toc-depth", 4)["toc_depth"], 4)
         self.assertEqual(self.build_options("--no-project-config")["bibliography"], [])
 
+    def test_toc_and_bibliography_policy(self):
+        self.config.write_text("toc: true\ntoc_fallback: libreoffice\nbibliography_position: end\n", encoding="utf8")
+        options = self.build_options()["options"]
+        self.assertEqual((options["toc_fallback"], options["bibliography_position"]), ("libreoffice", "end"))
+        options = self.build_options("--toc-fallback", "pending", "--bibliography-position", "before_appendix")["options"]
+        self.assertEqual((options["toc_fallback"], options["bibliography_position"]), ("pending", "before_appendix"))
+
     def test_explicit_root_and_check(self):
         sample(self.root)
         self.config.write_text("profile: academic\nbibliography: test.json\ncsl: numeric.csl\ntoc: true",
@@ -81,7 +88,7 @@ class ProjectConfig(unittest.TestCase):
         self.config.write_text("extends: academic", encoding="utf8")
         self.assertNotIn("project_config", self.build_options()["options"])
         for bad in ("[", "toc: 1", "toc_depth: 7", "bibliography: [null]", "profile: {}",
-                    "output: overwritten.docx", "csl: 3"):
+                    "output: overwritten.docx", "csl: 3", "toc_fallback: bad", "bibliography_position: bad"):
             with self.subTest(bad=bad):
                 self.config.write_text(bad, encoding="utf8")
                 data = self.call(command="check", status=1)

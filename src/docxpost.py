@@ -528,8 +528,17 @@ def process_table(tbl: str, book: StyleBook, cfg: dict, stats: dict, layout) -> 
     number = stats["tables"] + 1
     positions = layout.get("table_lines", [])
     first = positions[number-1] if number <= len(positions) else None
+    weights = layout.get("table_weights", {}).get(first)
+    if weights:
+        if merged or any(len(row) != len(weights) for row in rows_text):
+            raise BuildError("E105", "cols 需要与普通表格的每行列数一致。", line=first)
+        widths = [round(w / sum(weights) * total) for w in weights]
+        widths[widths.index(max(widths))] += total - sum(widths)
+        if min(widths) < 120:
+            raise BuildError("E105", "cols 分配的列宽过小，请调高最小权重。", line=first)
+        measured = widths
     if not merged and len(measured) == max(map(len, rows_text), default=0):
-        fit_formulas(rows, measured, cfg, layout, number, rows_text)
+        fit_formulas(rows, measured, dict(cfg, auto_width=False) if weights else cfg, layout, number, rows_text)
     raw_cells = [re.findall(r"<w:tc>.*?</w:tc>", row, re.S) for _, _, row in rows]
     layout.setdefault("tables", []).append(dict(number=number, widths=measured.copy(), line=first,
         rows=[[visible_text(c) for c in row] for row in raw_cells], merged=merged,
@@ -890,6 +899,7 @@ def process(path_in, path_out, cfg, verbose=True, layout=None):
             stats["sections"] += 1
             continue
         if name == "bibliography":
+            layout["bibliography_at_end"] = idx == len(blocks)-1
             stats["bibliography_entries"] += 1
             layout.setdefault("bibliography_text", []).append(para_text(p))
 
